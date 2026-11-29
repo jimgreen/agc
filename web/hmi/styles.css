@@ -1282,35 +1282,56 @@ body.is-resizing-y * {
 }
 
 .overview-kpi-bar {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  padding: 6px 12px;
-  gap: 10px;
-  min-height: 36px;
-  flex-shrink: 0;
-}
-
-.kpi-item {
   display: flex;
   flex-direction: row;
-  align-items: baseline;
+  flex-wrap: nowrap;
+  align-items: center;
   justify-content: space-between;
+  padding: 8px 8px;
+  gap: 0;
+  min-height: 46px;
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.overview-kpi-bar::-webkit-scrollbar { display: none; }
+
+.kpi-item {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
   gap: 6px;
   border-right: var(--border);
-  padding-right: 10px;
+  padding: 0 6px;
   min-width: 0;
+  white-space: nowrap;
 }
-.kpi-item:last-child { border-right: none; padding-right: 0; }
+.kpi-item:last-child { border-right: none; }
 .kpi-label {
-  font-size: 12px;
+  font-size: clamp(12px, 0.82vw, 13.5px);
+  font-weight: 500;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.overview-kpi-bar .kpi-label .factor-ico {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.overview-kpi-bar .kpi-item-meteo .kpi-label .factor-ico {
+  color: var(--ok);
 }
 .kpi-val { display: inline-flex; align-items: baseline; gap: 3px; flex-shrink: 0; }
-.kpi-val strong { font-size: 16px; font-weight: 700; color: var(--text-primary); }
-.kpi-val small { font-size: 11.5px; color: var(--text-secondary); }
+.kpi-val strong { font-size: clamp(16.5px, 1.15vw, 20px); font-weight: 700; line-height: 1.1; color: var(--text-primary); }
+.kpi-val small { font-size: clamp(11px, 0.72vw, 12px); font-weight: 500; color: var(--text-secondary); }
 
 .overview-center-row {
   min-height: 0;
@@ -1327,6 +1348,11 @@ body.is-resizing-y * {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.ov-tab-pane[hidden],
+.chart-toolbar[hidden] {
+  display: none !important;
 }
 
 .energy-flow-stage {
@@ -1347,21 +1373,22 @@ body.is-resizing-y * {
   user-select: none;
 }
 
+/* 中央潮流图 SVG 字阶（已折算 viewBox 约 1.16× 宽屏缩放比，使屏幕真实像素与外围 HTML 5 级字阶严格对齐） */
 .ef-zone-title {
   fill: var(--text-primary);
-  font-size: 13.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.02em;
 }
 
 .ef-zone-sub {
   fill: var(--text-secondary);
-  font-size: 12.5px;
-  opacity: 0.92;
+  font-size: 10.8px;
+  opacity: 0.94;
 }
 
 .ef-green-line {
-  font-size: 13px;
+  font-size: 11.2px;
 }
 
 .ef-muted-t { fill: var(--text-secondary); }
@@ -1371,22 +1398,22 @@ body.is-resizing-y * {
 .ef-q-dot.is-ok { fill: var(--ok); }
 .ef-q-dot.is-warn { fill: var(--warn); }
 .ef-q-text {
-  font-size: 12px;
+  font-size: 10.2px;
   font-weight: 700;
   fill: var(--ok);
 }
 .ef-q-text.is-warn { fill: var(--warn); }
 
 .ef-bus-cap {
-  font-size: 12px;
+  font-size: 10px;
   font-weight: 700;
 }
 .ef-bus-cap-dc { fill: var(--accent); }
 .ef-bus-cap-ac { fill: var(--ok); }
 
 .ef-bus-foot {
-  fill: var(--text-primary);
-  font-size: 12.5px;
+  fill: var(--text-secondary);
+  font-size: 10.5px;
   font-weight: 600;
 }
 
@@ -1456,54 +1483,59 @@ body.is-resizing-y * {
 
 .ef-hub-tag {
   fill: var(--text-primary);
-  font-size: 12px;
+  font-size: 10.2px;
   font-weight: 700;
 }
 
 .ef-hub-dir {
   fill: var(--accent);
-  font-size: 12.5px;
+  font-size: 10.8px;
   font-weight: 700;
 }
 
 .ef-tank-pct {
   fill: var(--text-primary);
-  font-size: 15.5px;
+  font-size: 13px;
   font-weight: 700;
 }
 
 .ef-tank-sub {
   fill: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 10px;
 }
 
 .ef-n-title {
-  fill: var(--text-primary);
-  font-size: 13.5px;
+  fill: var(--text-secondary);
+  font-size: 11px;
   font-weight: 600;
 }
 
 .ef-n-meta {
   fill: var(--text-secondary);
-  font-size: 12px;
+  font-size: 10px;
   font-weight: 500;
+  opacity: 0.88;
 }
 
 .ef-n-val {
   fill: var(--text-primary);
-  font-size: 17.5px;
+  font-size: 14px;
   font-weight: 700;
+}
+
+.ef-node-ac .ef-n-val {
+  font-size: 13.8px;
 }
 
 .ef-n-val-sm {
   fill: var(--text-primary);
-  font-size: 15.5px;
+  font-size: 13px;
   font-weight: 700;
 }
 
 .ef-n-sub {
   fill: var(--text-secondary);
-  font-size: 12px;
+  font-size: 10.2px;
 }
 
 .kv-list {
@@ -4164,22 +4196,27 @@ html[data-color-scheme="light"] .pop-menu-panel {
 }
 
 .overview-kpi-bar {
+  display: flex;
+  flex-wrap: nowrap;
   gap: 0;
-  padding: 6px 8px;
+  padding: 8px 8px;
+  min-height: 46px;
 }
 
 .overview-kpi-bar .kpi-item,
 .overview-kpi-bar .kpi-item:last-child {
+  flex: 1 1 auto;
   align-items: center;
   justify-content: center;
-  padding: 0 10px;
-  gap: 8px;
+  padding: 0 6px;
+  gap: 6px;
 }
 
 .overview-kpi-bar .kpi-label {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  font-size: clamp(12px, 0.82vw, 13.5px);
 }
 
 .wb-card-polar {
@@ -4241,99 +4278,220 @@ html[data-wallboard-immersive="true"] .panel-head h2 {
   font-size: 14.5px;
 }
 
-/* ==================== 9. 主页全景宽幅分舱、右侧三段式安全监测舱与底部双栏微趋势 ==================== */
+/* ==================== 9. 主页左中右对称三栏（左右独立指标面板 + 中央高可读潮流图 + 底部三标签） ==================== */
 .ef-node-card {
   fill: var(--bg-subtle);
   stroke: color-mix(in srgb, var(--border-color) 92%, var(--accent) 16%);
-  stroke-width: 1.1;
+  stroke-width: 1.15;
   transition: stroke 180ms ease, filter 180ms ease, fill 180ms ease;
 }
 
-.ef-node.is-clickable:hover .ef-node-card,
-.ef-wing-card.is-clickable:hover .ef-wing-bg {
+.ef-node.is-clickable:hover .ef-node-card {
   stroke: var(--accent);
   filter: drop-shadow(0 4px 12px var(--accent-soft));
-}
-
-.ef-wing-card.is-clickable {
-  cursor: pointer;
-}
-
-.ef-wing-bg {
-  fill: color-mix(in srgb, var(--bg-surface) 78%, var(--accent) 4%);
-  stroke: var(--border-color);
-  stroke-width: 1.05;
-  transition: stroke 180ms ease, filter 180ms ease;
-}
-
-.ef-wing-title {
-  fill: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.ef-wing-badge {
-  fill: var(--accent);
-  font-size: 11.5px;
-  font-weight: 700;
-}
-
-.ef-wing-badge.is-ok { fill: var(--ok); }
-.ef-wing-badge.is-warn { fill: var(--warn); }
-.ef-wing-badge.is-danger { fill: var(--danger); }
-
-.ef-wing-val {
-  fill: var(--text-primary);
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.ef-wing-sub {
-  fill: var(--text-secondary);
-  font-size: 11.5px;
-}
-
-.ef-bar-track {
-  fill: var(--bg-subtle);
-  stroke: var(--border-color);
-  stroke-width: 0.8;
 }
 
 .ef-hub-halo {
   fill: none;
   stroke: var(--accent);
-  stroke-width: 1.1;
+  stroke-width: 1.15;
   stroke-dasharray: 4 6;
   opacity: 0.28;
-  transform-origin: 680px 114px;
+  transform-origin: 530px 112px;
   animation: agcHaloSpin 34s linear infinite;
 }
 
-/* 主页右侧三段式环境、极地耦合与安全裕度监测舱 */
-.overview-env-panel {
+/* 左右两侧对称 HTML 指标面板 */
+.overview-side-panel {
   min-height: 0;
+  min-width: 0;
 }
 
 .ov-side-body {
   flex: 1;
   min-height: 0;
-  padding: 8px 10px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 8px;
-  overflow-y: auto;
-}
-
-.ov-side-section {
+  padding: 7px 9px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  overflow-y: auto;
 }
 
-.ov-side-section + .ov-side-section {
-  padding-top: 7px;
-  border-top: 1px solid color-mix(in srgb, var(--border-color) 68%, transparent);
+.ov-metric-card {
+  flex: 1 0 auto;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-subtle) 88%, var(--accent) 3%);
+  border: 1px solid color-mix(in srgb, var(--border-color) 78%, transparent);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.ov-metric-card.is-clickable {
+  cursor: pointer;
+}
+
+.ov-metric-card.is-clickable:hover {
+  border-color: color-mix(in srgb, var(--accent) 68%, var(--border-color));
+  box-shadow: 0 2px 10px var(--accent-soft);
+}
+
+.ov-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ov-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ov-card-tag {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ov-card-tag.is-ok { color: var(--ok); }
+.ov-card-tag.is-warn { color: var(--warn); }
+.ov-card-tag.is-danger { color: var(--danger); }
+
+.ov-card-main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ov-card-main > strong {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.ov-card-main > span {
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ov-dual-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ov-dual-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ov-dual-item > span {
+  font-size: 11.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ov-mix-sub {
+  font-size: 11.5px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 防越界胶囊进度尺（overflow: hidden 硬约束 + 百分比限幅） */
+.ov-bar-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border-color) 46%, var(--bg-canvas));
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.ov-bar-track.ov-bar-sm {
+  height: 5.5px;
+}
+
+.ov-bar-safe {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 20%;
+  width: 70%;
+  background: color-mix(in srgb, var(--ok) 24%, transparent);
+  border-left: 1px solid color-mix(in srgb, var(--ok) 54%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--ok) 54%, transparent);
+  pointer-events: none;
+}
+
+.ov-bar-fill {
+  position: relative;
+  z-index: 1;
+  display: block;
+  height: 100%;
+  width: 0%;
+  max-width: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 240ms ease, background-color 200ms ease;
+}
+
+.ov-bar-fill.is-accent { background: var(--accent); }
+.ov-bar-fill.is-ok { background: var(--ok); }
+.ov-bar-fill.is-warn { background: var(--warn); }
+.ov-bar-fill.is-danger { background: var(--danger); }
+.ov-bar-fill.is-load { background: #8B5CF6; }
+
+.ov-bar-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0%;
+  width: 2px;
+  background: var(--warn);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.ov-stack-bar {
+  display: flex;
+  align-items: stretch;
+}
+
+.ov-stack-seg {
+  display: block;
+  height: 100%;
+  width: 0%;
+  flex-shrink: 0;
+  transition: width 240ms ease;
+}
+
+/* 极地气象与源荷耦合微格（数值与单位分离排版，防止截断） */
+.ov-meteo-card {
+  gap: 6px;
 }
 
 .ov-polar-strip {
@@ -4341,49 +4499,46 @@ html[data-wallboard-immersive="true"] .panel-head h2 {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  flex-wrap: wrap;
 }
 
 .ov-meteo-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
+  gap: 4px;
 }
 
 .ov-meteo-cell {
-  padding: 5px 7px;
-  border-radius: 9px;
-  background: var(--bg-subtle);
-  border: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+  padding: 4px 6px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
 }
 
 .ov-meteo-cell > span {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .ov-meteo-cell > strong {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-primary);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
 }
 
-.ov-guard-stack {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 7px 10px;
+.ov-meteo-cell > strong small {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-secondary);
 }
 
 .ov-diag-strip {
@@ -4391,60 +4546,36 @@ html[data-wallboard-immersive="true"] .panel-head h2 {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 4px 8px;
-  border-radius: 9px;
-  background: var(--bg-subtle);
-  border: 1px solid color-mix(in srgb, var(--border-color) 68%, transparent);
-  font-size: 11.5px;
-}
-
-.ov-db-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 5px;
-}
-
-.ov-db-chip {
-  padding: 4px 7px;
-  border-radius: 8px;
-  background: var(--bg-subtle);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  padding-top: 2px;
+  font-size: 11px;
   min-width: 0;
-  font-size: 11.5px;
 }
 
-.ov-db-chip > span {
-  color: var(--text-secondary);
+.ov-diag-strip > span {
   white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.ov-db-chip > strong {
-  color: var(--text-primary);
-  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.ov-db-chip.is-wide {
-  grid-column: 1 / -1;
+.ov-diag-strip > span:last-child {
+  flex-shrink: 0;
 }
 
-/* 主页底部左右双栏（决策明细 + 实时微趋势曲线） */
-.ov-bottom-row {
-  min-height: 0;
-  min-width: 0;
+.ov-mini-badges {
+  gap: 4px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
-.ov-trend-panel {
-  min-height: 0;
-  min-width: 0;
+.ov-mini-badges .badge {
+  padding: 1px 6px;
+  font-size: 10.5px;
+}
+
+/* 底部三标签页按钮与主页标题字阶对齐 */
+#ovBottomTabs button {
+  font-size: 13.5px;
+  padding: 6px 12px;
 }
 
 

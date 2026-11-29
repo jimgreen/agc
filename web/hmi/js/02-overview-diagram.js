@@ -38,6 +38,9 @@ function renderOverviewMiniTrendChart() {
         <span>${escapeHtml(d.label)}</span>
       </span>`).join("");
   }
+  const trendPane = document.getElementById("ovPaneTrend");
+  if (trendPane && trendPane.hidden) return;
+
   const src = ovMiniTrendCache || AGCState.trendData;
   const pts = (src && src.points) || [];
   const labels = pts.map((p) => String(p.time_label || p.recorded_at || "").slice(-8));
@@ -121,9 +124,6 @@ function renderOverviewPage() {
 
   // 若尚未运行策略，从实时遥测估算基础汇总（兼容 lite 增量快照）
   const scada = (snap.measurements && snap.measurements.scada) || [];
-  const validMeas = agc.valid_meas_count !== undefined
-    ? Number(agc.valid_meas_count)
-    : scada.filter((x) => Number(x.valid) === 1).length;
 
   let loadKw = m.loadKw;
   let acLoadKw = m.acLoadKw;
@@ -154,12 +154,9 @@ function renderOverviewPage() {
   document.getElementById("ovGreenShare").textContent = fmtNum(greenShare, 1);
   document.getElementById("ovTotalStorage").textContent = fmtNum(stTotal, 1);
   document.getElementById("ovTotalDiesel").textContent = fmtNum(dieselVal, 1);
-  document.getElementById("ovMeasCount").textContent = String(validMeas);
-  const ageEl = document.getElementById("ovAgeText");
-  if (ageEl) {
-    ageEl.textContent = fmtAgeCompact(agc.age_seconds);
-    ageEl.title = agc.age_seconds !== undefined ? `${fmtNum(agc.age_seconds, 1)} s` : "";
-  }
+  document.getElementById("ovWindSpeed").textContent = fmtNum(env.wind_speed, 1);
+  document.getElementById("ovSolarIrr").textContent = fmtNum(env.solar_irradiance, 0);
+  document.getElementById("ovAirTemp").textContent = fmtNum(env.air_temperature, 1);
 
   // 矢量能量流各节点、环形 SOC 与动态支路
   const dcGenSum = Number(dcWindCur || 0) + Number(dcPvCur || 0) + Math.max(0, Number(dcStCur || 0));
@@ -287,24 +284,45 @@ function renderOverviewPage() {
     dqBadge.textContent = dqOk ? "OK" : String(latest.data_quality || "DEGRADED").toUpperCase();
   }
 
-  // ==================== 左右交直流态势微舱 + 右侧三段式环境/裕度监测舱 ====================
+  // ==================== 左右独立 HTML 指标面板数据绑定（百分比限幅 + overflow:hidden 双重防越界） ====================
   const cpl = snap.antarctic_coupling || (AGCState.control && AGCState.control.antarctic_coupling) || {};
   const settings = (AGCState.control && AGCState.control.settings) || {};
   const diag = (AGCState.control && AGCState.control.island_diagnostics) || null;
   const cmdRows = (latest && latest.command_rows) || [];
 
-  const setSvgTxt = (id, txt) => {
+  const setTxt = (id, txt) => {
     const n = document.getElementById(id);
     if (n) n.textContent = txt;
   };
-  const setSvgBar = (id, ratio01, maxW = 184) => {
+  const setMetricUnit = (id, val, digits, unitStr) => {
     const n = document.getElementById(id);
     if (!n) return;
-    const c = Math.max(0, Math.min(1, Number(ratio01) || 0));
-    n.setAttribute("width", (c * maxW).toFixed(1));
+    if (val === null || val === undefined || Number.isNaN(Number(val))) {
+      n.textContent = "--";
+      return;
+    }
+    n.innerHTML = `${escapeHtml(fmtNum(val, digits))}<small>${escapeHtml(unitStr)}</small>`;
+  };
+  const setBarPct = (id, pct, stateCls = "") => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+    el.style.width = `${clamped.toFixed(1)}%`;
+    if (stateCls) {
+      el.classList.remove("is-ok", "is-warn", "is-danger", "is-accent", "is-load");
+      el.classList.add(stateCls);
+    }
+  };
+  const setSafeBand = (id, loPct, hiPct) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const lo = Math.max(0, Math.min(98, Number(loPct) || 0));
+    const hi = Math.max(lo + 2, Math.min(100, Number(hiPct) || 100));
+    el.style.left = `${lo.toFixed(1)}%`;
+    el.style.width = `${Math.min(100 - lo, hi - lo).toFixed(1)}%`;
   };
 
-  // 左翼 L1：直流源荷平衡
+  // 左栏 L1：直流源荷平衡
   const fcPwr = Math.max(0, Number(m.fuelCellCurrentKw || 0));
   const dcBessDis = Math.max(0, dcStVal);
   const dcBessChg = Math.max(0, -dcStVal);
@@ -312,192 +330,54 @@ function renderOverviewPage() {
   const dcDemandAll = Number(dcLoadKw || 0) + dcBessChg;
   const dcScaleRef = Math.max(10, dcSupplyAll, dcDemandAll);
   const dcNet = dcSupplyAll - dcDemandAll;
-  setSvgTxt("efDcNetTag", `${dcNet >= 0 ? "+" : ""}${fmtNum(dcNet, 1)} kW`);
-  setSvgTxt("efDcGenVal", `⚡ ${t("overview.gen")} ${fmtNum(dcSupplyAll, 1)} kW`);
-  setSvgBar("efDcGenBar", dcSupplyAll / dcScaleRef);
-  setSvgTxt("efDcLoadBarVal", `◈ ${t("overview.loadShort")} ${fmtNum(dcDemandAll, 1)} kW`);
-  setSvgBar("efDcLoadBar", dcDemandAll / dcScaleRef);
+  setTxt("ovDcSideSub", `${dcNet >= 0 ? "+" : ""}${fmtNum(dcNet, 1)} kW`);
+  setTxt("ovDcNetTag", `${dcNet >= 0 ? "+" : ""}${fmtNum(dcNet, 1)} kW`);
+  setTxt("ovDcGenVal", `⚡ ${t("overview.gen")} ${fmtNum(dcSupplyAll, 1)} kW`);
+  setBarPct("ovDcGenBar", (dcSupplyAll / dcScaleRef) * 100, "is-accent");
+  setTxt("ovDcLoadBarVal", `◈ ${t("overview.loadShort")} ${fmtNum(dcDemandAll, 1)} kW`);
+  setBarPct("ovDcLoadBar", (dcDemandAll / dcScaleRef) * 100, "is-load");
 
-  // 左翼 L2：直流风光消纳
+  // 左栏 L2：直流风光消纳
   const dcRenCur = Number(dcWindCur || 0) + Number(dcPvCur || 0);
   const dcRenMax = Number(m.dcRenewableMaxAvailableKw ?? (Number(m.dcWindMaxAvailableKw || 0) + Number(m.dcPvMaxAvailableKw || 0)));
   const dcRenTgt = Number(m.dcRenewableTargetKw ?? dcRenCur);
   const dcRenUtil = dcRenMax > 0.2 ? Math.min(100, (dcRenTgt / dcRenMax) * 100) : (dcRenCur > 0.1 ? 100 : 0);
   const dcCurt = Math.max(0, dcRenMax - dcRenTgt);
-  setSvgTxt("efDcRenUtil", dcRenMax > 0.05 ? `${fmtNum(dcRenUtil, 1)}%` : "--");
-  setSvgTxt("efDcRenMain", `${fmtNum(dcRenCur, 1)} / ${fmtNum(dcRenMax, 1)} kW`);
-  setSvgTxt("efDcCurtail", `${t("overview.curtail")} ${fmtNum(dcCurt, 1)}`);
-  setSvgBar("efDcRenBar", dcRenUtil / 100);
+  setTxt("ovDcRenUtil", dcRenMax > 0.05 ? `${fmtNum(dcRenUtil, 1)}%` : "--");
+  setTxt("ovDcRenMain", `${fmtNum(dcRenCur, 1)} / ${fmtNum(dcRenMax, 1)} kW`);
+  setTxt("ovDcCurtail", `${t("overview.curtail")} ${fmtNum(dcCurt, 1)} kW`);
+  setBarPct("ovDcRenBar", dcRenUtil, dcRenUtil < 60 && dcRenMax > 1 ? "is-warn" : "is-ok");
 
-  // 左翼 L3：直流储能裕度
+  // 左栏 L3：直流储能裕度
   const socLoPct = pctRatio(settings.soc_min ?? 0.2);
   const socHiPct = pctRatio(settings.soc_max ?? 0.9);
   const dcSocPct = pctRatio(m.dcStorageSoc);
-  setSvgTxt("efDcBessMode", dcStVal > 0.2 ? "⚡放电" : (dcStVal < -0.2 ? "⚡充电" : "◌静置"));
-  setSvgTxt("efDcBessSocBig", fmtPct(m.dcStorageSoc));
-  setSvgTxt("efDcBessPwr", `${fmtNum(dcStVal, 1)} kW`);
-  const dcSafeRect = document.getElementById("efDcSocSafe");
-  if (dcSafeRect) {
-    dcSafeRect.setAttribute("x", (28 + (socLoPct / 100) * 184).toFixed(1));
-    dcSafeRect.setAttribute("width", (Math.max(2, (socHiPct - socLoPct) / 100) * 184).toFixed(1));
-  }
-  const dcFillRect = document.getElementById("efDcSocFill");
-  if (dcFillRect) {
-    dcFillRect.setAttribute("width", ((Math.max(0, Math.min(100, dcSocPct)) / 100) * 184).toFixed(1));
-    dcFillRect.setAttribute("fill", dcSocPct < socLoPct || dcSocPct > socHiPct ? "var(--warn)" : "var(--ok)");
-  }
+  setTxt("ovDcBessMode", dcStVal > 0.2 ? "⚡放电" : (dcStVal < -0.2 ? "⚡充电" : "◌静置"));
+  setTxt("ovDcBessSocBig", fmtPct(m.dcStorageSoc));
+  setTxt("ovDcBessPwr", `${fmtNum(dcStVal, 1)} kW`);
+  setSafeBand("ovDcSocSafe", socLoPct, socHiPct);
+  setBarPct("ovDcSocFill", dcSocPct, dcSocPct < socLoPct || dcSocPct > socHiPct ? "is-warn" : "is-ok");
 
-  // 左翼 L4：氢电耦合回路
+  // 左栏 L4：氢电耦合回路
   const h2Net = elzVal - fcVal;
   const h2NetFlow = Number(m.electrolyzerFlowCurrentNm3h || 0) - Number(m.fuelCellFlowCurrentNm3h || 0);
   const h2SocPct = pctRatio(m.hydrogenStorageSoc);
-  setSvgTxt("efH2PressTag", `${fmtNum(m.hydrogenStoragePressureMpa, 2)} MPa`);
-  setSvgTxt("efH2NetPwr", `${h2Net >= 0 ? "+" : ""}${fmtNum(h2Net, 1)} kW`);
-  setSvgTxt("efH2FlowTag", `${h2NetFlow >= 0 ? "+" : ""}${fmtNum(h2NetFlow, 2)} Nm³/h`);
-  setSvgBar("efH2SocBar", h2SocPct / 100);
+  setTxt("ovH2PressTag", `${fmtNum(m.hydrogenStoragePressureMpa, 2)} MPa`);
+  setTxt("ovH2NetPwr", `${h2Net >= 0 ? "+" : ""}${fmtNum(h2Net, 1)} kW`);
+  setTxt("ovH2FlowTag", `${h2NetFlow >= 0 ? "+" : ""}${fmtNum(h2NetFlow, 2)} Nm³/h`);
+  setSafeBand("ovH2SocSafe", 15, 90);
+  setBarPct("ovH2SocBar", h2SocPct, h2SocPct < 15 || h2SocPct > 90 ? "is-warn" : "is-accent");
 
-  // 右翼 R1：交流源荷平衡
-  const acBessDis = Math.max(0, acStVal);
-  const acBessChg = Math.max(0, -acStVal);
-  const acSupplyAll = Number(acWindCur || 0) + Number(acPvCur || 0) + acBessDis + Math.max(0, dieselVal);
-  const acDemandAll = Number(acLoadKw || 0) + acBessChg + Math.max(0, elzVal);
-  const acScaleRef = Math.max(10, acSupplyAll, acDemandAll);
-  const acNet = acSupplyAll - acDemandAll;
-  setSvgTxt("efAcNetTag", `${acNet >= 0 ? "+" : ""}${fmtNum(acNet, 1)} kW`);
-  setSvgTxt("efAcGenVal", `⚡ ${t("overview.gen")} ${fmtNum(acSupplyAll, 1)} kW`);
-  setSvgBar("efAcGenBar", acSupplyAll / acScaleRef);
-  setSvgTxt("efAcLoadBarVal", `◈ ${t("overview.loadShort")} ${fmtNum(acDemandAll, 1)} kW`);
-  setSvgBar("efAcLoadBar", acDemandAll / acScaleRef);
-
-  // 右翼 R2：交流电源四色结构堆叠条
-  const wPos = Math.max(0, Number(acWindCur || 0));
-  const pvPos = Math.max(0, Number(acPvCur || 0));
-  const stPos = acBessDis;
-  const dgPos = Math.max(0, dieselVal);
-  const mixSum = Math.max(0.01, wPos + pvPos + stPos + dgPos);
-  const acCleanPct = Math.min(100, ((wPos + pvPos + stPos) / mixSum) * 100);
-  setSvgTxt("efAcCleanPct", `${fmtNum(acCleanPct, 1)}%`);
-  setSvgTxt("efAcMixText", `${t("devcfg.grpWind")} ${fmtNum(wPos, 0)} · ${t("devcfg.grpPv")} ${fmtNum(pvPos, 0)} · ${t("devcfg.grpStorage")} ${fmtNum(stPos, 0)} · ${t("devcfg.grpDiesel")} ${fmtNum(dgPos, 0)}`);
-  let curX = 1148;
-  [
-    ["efMixWind", wPos],
-    ["efMixPv", pvPos],
-    ["efMixBess", stPos],
-    ["efMixDg", dgPos]
-  ].forEach(([rid, val]) => {
-    const rectEl = document.getElementById(rid);
-    const segW = (val / mixSum) * 184;
-    if (rectEl) {
-      rectEl.setAttribute("x", curX.toFixed(1));
-      rectEl.setAttribute("width", Math.max(0, segW).toFixed(1));
-    }
-    curX += segW;
-  });
-
-  // 右翼 R3：柴发负载保护
-  const dgMinKw = Number(m.totalDieselMinKw ?? m.dieselMinKw ?? 0);
-  const dgCapRef = Math.max(600, dgMinKw * 2.2, dieselVal * 1.25);
-  const dgBelowMin = dgMinKw > 1 && dieselVal < dgMinKw - 0.5;
-  const dgStateEl = document.getElementById("efDgStateTag");
-  if (dgStateEl) {
-    dgStateEl.textContent = dgBelowMin ? t("overview.dgLow") : t("overview.dgSafe");
-    dgStateEl.classList.toggle("is-warn", dgBelowMin);
-    dgStateEl.classList.toggle("is-ok", !dgBelowMin);
-  }
-  setSvgTxt("efDgMainVal", `${fmtNum(dieselVal, 1)} kW`);
-  setSvgTxt("efDgMinTag", `↧ ${fmtNum(dgMinKw, 0)} kW`);
-  const dgFill = document.getElementById("efDgLoadFill");
-  if (dgFill) {
-    dgFill.setAttribute("width", (Math.min(1, Math.max(0, dieselVal / dgCapRef)) * 184).toFixed(1));
-    dgFill.setAttribute("fill", dgBelowMin ? "var(--warn)" : "var(--ok)");
-  }
-  const dgTick = document.getElementById("efDgMinTick");
-  if (dgTick) {
-    const tx = (1148 + Math.min(1, Math.max(0, dgMinKw / dgCapRef)) * 184).toFixed(1);
-    dgTick.setAttribute("x1", tx);
-    dgTick.setAttribute("x2", tx);
-  }
-
-  // 右翼 R4：交流储能裕度
-  const acSocPct = pctRatio(m.acStorageSoc);
-  setSvgTxt("efAcBessMode", acStVal > 0.2 ? "⚡放电" : (acStVal < -0.2 ? "⚡充电" : "◌静置"));
-  setSvgTxt("efAcBessSocBig", fmtPct(m.acStorageSoc));
-  setSvgTxt("efAcBessPwr", `${fmtNum(acStVal, 1)} kW`);
-  const acSafeRect = document.getElementById("efAcSocSafe");
-  if (acSafeRect) {
-    acSafeRect.setAttribute("x", (1148 + (socLoPct / 100) * 184).toFixed(1));
-    acSafeRect.setAttribute("width", (Math.max(2, (socHiPct - socLoPct) / 100) * 184).toFixed(1));
-  }
-  const acFillRect = document.getElementById("efAcSocFill");
-  if (acFillRect) {
-    acFillRect.setAttribute("width", ((Math.max(0, Math.min(100, acSocPct)) / 100) * 184).toFixed(1));
-    acFillRect.setAttribute("fill", acSocPct < socLoPct || acSocPct > socHiPct ? "var(--warn)" : "var(--ok)");
-  }
-
-  // 右侧三段式面板：1. 极地气象与源荷耦合
-  document.getElementById("ovSampleTime").textContent = (env.sample_timestamp || "").replace("T", " ").slice(11) || "--";
-  document.getElementById("ovWindSpeed").textContent = `${fmtNum(env.wind_speed, 2)} m/s`;
-  document.getElementById("ovSolarIrr").textContent = `${fmtNum(env.solar_irradiance, 1)} W/m²`;
-  document.getElementById("ovAirTemp").textContent = `${fmtNum(env.air_temperature, 1)} °C`;
-
-  if (typeof windRegimeMeta === "function") {
-    const wm = windRegimeMeta(cpl.wind_regime);
-    const wBadge = document.getElementById("ovPolarWindBadge");
-    if (wBadge) { wBadge.className = `badge ${wm.cls}`; wBadge.textContent = wm.txt; }
-  }
-  if (typeof lightRegimeMeta === "function") {
-    const lm = lightRegimeMeta(cpl.polar_light_regime);
-    const lBadge = document.getElementById("ovPolarLightBadge");
-    if (lBadge) { lBadge.className = `badge ${lm.cls}`; lBadge.textContent = lm.txt; }
-  }
-  const wcEl = document.getElementById("ovWindChillVal");
-  if (wcEl) {
-    wcEl.textContent = cpl.wind_chill_c !== undefined ? `❄ ${fmtNum(cpl.wind_chill_c, 1)}°C` : "❄ --°C";
-  }
-  const setCapTxt = (id, v) => {
-    const el = document.getElementById(id);
-    if (el) el.textContent = v !== undefined && v !== null ? `${fmtNum(v, 1)}%` : "--%";
-  };
-  setCapTxt("ovWindCapPct", cpl.wind_cap_pct);
-  setCapTxt("ovPvCapPct", cpl.pv_cap_pct);
-  const coldEl = document.getElementById("ovBessColdPct");
-  if (coldEl) {
-    coldEl.textContent = cpl.bess_cold_pct !== undefined ? `${fmtNum(cpl.bess_cold_pct, 0)}%` : "--%";
-  }
-
-  // 右侧三段式面板：2. 四维安全裕度尺 + 孤岛/受控状态诊断条
-  const guardHost = document.getElementById("ovSideGuardList");
-  if (guardHost) {
-    const totSocPct = pctRatio(m.totalStorageSoc ?? m.storageSoc ?? m.acStorageSoc);
-    const totRenMax = Number(m.acRenewableMaxAvailableKw || 0) + Number(m.dcRenewableMaxAvailableKw || 0);
-    const totRenTgt = Number(m.acRenewableTargetKw ?? acWindCur + acPvCur) + Number(m.dcRenewableTargetKw ?? dcWindCur + dcPvCur);
-    const renUtilPct = totRenMax > 0.5 ? Math.min(100, (totRenTgt / totRenMax) * 100) : (renTotal > 0.1 ? 100 : 0);
-    const dgPct = Math.max(0, Math.min(100, (dieselVal / dgCapRef) * 100));
-    const dgMinPct = Math.max(0, Math.min(92, (dgMinKw / dgCapRef) * 100));
-
-    const mkGuard = (lbl, valStr, pct, lo, hi) => {
-      const p = Math.max(0, Math.min(100, Number(pct) || 0));
-      const cls = p < lo || p > hi ? (p < lo * 0.75 || p > Math.min(99, hi + 6) ? "is-danger" : "is-warn") : "";
-      return `
-        <div class="wb-guard-item">
-          <div class="wb-guard-head"><span>${escapeHtml(lbl)}</span><strong class="mono">${escapeHtml(valStr)}</strong></div>
-          <div class="wb-guard-bar">
-            <span class="wb-guard-safe" style="left:${lo.toFixed(1)}%;width:${Math.max(2, hi - lo).toFixed(1)}%"></span>
-            <span class="wb-guard-fill ${cls}" style="width:${Math.max(2, p).toFixed(1)}%"></span>
-          </div>
-        </div>`;
-    };
-    guardHost.innerHTML = [
-      mkGuard(t("overview.totalSoc"), `${fmtNum(totSocPct, 1)}%`, totSocPct, socLoPct, socHiPct),
-      mkGuard(t("overview.dgGuard"), `${fmtNum(dieselVal, 0)}/${fmtNum(dgMinKw, 0)}kW`, dgPct, dgMinPct, 95),
-      mkGuard(t("wb.guardH2"), `${fmtNum(m.hydrogenStoragePressureMpa, 2)}MPa`, h2SocPct, 15, 90),
-      mkGuard(t("wb.kpiUtil"), `${fmtNum(renUtilPct, 1)}%`, renUtilPct, 60, 100)
-    ].join("");
-  }
+  // 左栏 L5：全站储能与孤岛求解状态
+  const totSocPct = pctRatio(m.totalStorageSoc ?? m.storageSoc ?? m.acStorageSoc);
+  setTxt("ovTotSocTag", `${fmtNum(totSocPct, 1)}%`);
+  setSafeBand("ovTotSocSafe", socLoPct, socHiPct);
+  setBarPct("ovTotSocFill", totSocPct, totSocPct < socLoPct || totSocPct > socHiPct ? "is-warn" : "is-ok");
 
   const islEl = document.getElementById("ovIslandDiagTag");
   if (islEl) {
     islEl.textContent = diag && diag.summary ? diag.summary : (latest ? `Cycle #${latest.cycle}` : "--");
+    islEl.title = islEl.textContent;
   }
   const stTag = document.getElementById("ovCtrlStateTag");
   if (stTag) {
@@ -515,20 +395,104 @@ function renderOverviewPage() {
     }
   }
 
-  // 右侧三段式面板：3. 数据源与四遥通道底座
-  const model = snap.model || {};
-  document.getElementById("ovModelDb").textContent = (model.model_db || "devices.db").split("\\").pop();
-  document.getElementById("ovModelDb").title = model.model_db || "";
-  document.getElementById("ovScadaDb").textContent = (model.scada_db || "scdfe_d.db").split("\\").pop();
-  document.getElementById("ovScadaDb").title = model.scada_db || "";
-  document.getElementById("ovAgcDb").textContent = (agc.agc_db || "agc.db").split("\\").pop();
-  document.getElementById("ovAgcDb").title = agc.agc_db || "";
+  // 右栏（5 张卡片与左栏 1:1 严格镜像对齐）
+  setTxt("ovSampleTime", (env.sample_timestamp || "").replace("T", " ").slice(11) || "--");
+
+  // 右栏 R1：交流源荷平衡
+  const acBessDis = Math.max(0, acStVal);
+  const acBessChg = Math.max(0, -acStVal);
+  const acSupplyAll = Number(acWindCur || 0) + Number(acPvCur || 0) + acBessDis + Math.max(0, dieselVal);
+  const acDemandAll = Number(acLoadKw || 0) + acBessChg + Math.max(0, elzVal);
+  const acScaleRef = Math.max(10, acSupplyAll, acDemandAll);
+  const acNet = acSupplyAll - acDemandAll;
+  setTxt("ovAcNetTag", `${acNet >= 0 ? "+" : ""}${fmtNum(acNet, 1)} kW`);
+  setTxt("ovAcGenVal", `⚡ ${t("overview.gen")} ${fmtNum(acSupplyAll, 1)} kW`);
+  setBarPct("ovAcGenBar", (acSupplyAll / acScaleRef) * 100, "is-ok");
+  setTxt("ovAcLoadBarVal", `◈ ${t("overview.loadShort")} ${fmtNum(acDemandAll, 1)} kW`);
+  setBarPct("ovAcLoadBar", (acDemandAll / acScaleRef) * 100, "is-load");
+
+  // 右栏 R2：交流电源四色结构堆叠条
+  const wPos = Math.max(0, Number(acWindCur || 0));
+  const pvPos = Math.max(0, Number(acPvCur || 0));
+  const stPos = acBessDis;
+  const dgPos = Math.max(0, dieselVal);
+  const mixRawSum = wPos + pvPos + stPos + dgPos;
+  const mixSum = Math.max(0.01, mixRawSum);
+  const acCleanPct = mixRawSum > 0.05 ? Math.min(100, ((wPos + pvPos + stPos) / mixSum) * 100) : 0;
+  setTxt("ovAcCleanPct", mixRawSum > 0.05 ? `${fmtNum(acCleanPct, 1)}%` : "--%");
+  setTxt("ovAcMixText", `${t("devcfg.grpWind")} ${fmtNum(wPos, 0)} · ${t("devcfg.grpPv")} ${fmtNum(pvPos, 0)} · ${t("devcfg.grpStorage")} ${fmtNum(stPos, 0)} · ${t("devcfg.grpDiesel")} ${fmtNum(dgPos, 0)}`);
+  [
+    ["ovMixWind", wPos],
+    ["ovMixPv", pvPos],
+    ["ovMixBess", stPos],
+    ["ovMixDg", dgPos]
+  ].forEach(([segId, val]) => {
+    const segEl = document.getElementById(segId);
+    if (!segEl) return;
+    const pct = mixRawSum > 0.05 ? Math.max(0, Math.min(100, (val / mixSum) * 100)) : 0;
+    segEl.style.width = `${pct.toFixed(2)}%`;
+  });
+
+  // 右栏 R3：交流储能裕度（与左栏 R3 直流储能裕度镜像对齐）
+  const acSocPct = pctRatio(m.acStorageSoc);
+  setTxt("ovAcBessMode", acStVal > 0.2 ? "⚡放电" : (acStVal < -0.2 ? "⚡充电" : "◌静置"));
+  setTxt("ovAcBessSocBig", fmtPct(m.acStorageSoc));
+  setTxt("ovAcBessPwr", `${fmtNum(acStVal, 1)} kW`);
+  setSafeBand("ovAcSocSafe", socLoPct, socHiPct);
+  setBarPct("ovAcSocFill", acSocPct, acSocPct < socLoPct || acSocPct > socHiPct ? "is-warn" : "is-ok");
+
+  // 右栏 R4：柴发负载保护
+  const dgMinKw = Number(m.totalDieselMinKw ?? m.dieselMinKw ?? 0);
+  const dgCapRef = Math.max(600, dgMinKw * 2.2, dieselVal * 1.25);
+  const dgBelowMin = dgMinKw > 1 && dieselVal < dgMinKw - 0.5;
+  const dgStateEl = document.getElementById("ovDgStateTag");
+  if (dgStateEl) {
+    dgStateEl.textContent = dgBelowMin ? t("overview.dgLow") : t("overview.dgSafe");
+    dgStateEl.classList.toggle("is-warn", dgBelowMin);
+    dgStateEl.classList.toggle("is-ok", !dgBelowMin);
+  }
+  setTxt("ovDgMainVal", `${fmtNum(dieselVal, 1)} kW`);
+  setTxt("ovDgMinTag", `↧ ${fmtNum(dgMinKw, 0)} kW`);
+  setBarPct("ovDgLoadFill", (dieselVal / dgCapRef) * 100, dgBelowMin ? "is-warn" : "is-ok");
+  const dgTick = document.getElementById("ovDgMinTick");
+  if (dgTick) {
+    const tickPct = Math.max(0, Math.min(98, (dgMinKw / dgCapRef) * 100));
+    dgTick.style.left = `${tickPct.toFixed(1)}%`;
+  }
+
+  // 右栏 R5：极地折算与四遥通道（与左栏 R5 全站储能与孤岛状态镜像对齐）
+  if (typeof windRegimeMeta === "function") {
+    const wm = windRegimeMeta(cpl.wind_regime);
+    const wBadge = document.getElementById("ovPolarWindBadge");
+    if (wBadge) { wBadge.className = `badge ${wm.cls}`; wBadge.textContent = wm.txt; }
+  }
+  if (typeof lightRegimeMeta === "function") {
+    const lm = lightRegimeMeta(cpl.polar_light_regime);
+    const lBadge = document.getElementById("ovPolarLightBadge");
+    if (lBadge) { lBadge.className = `badge ${lm.cls}`; lBadge.textContent = lm.txt; }
+  }
+  const wCapNum = Number(cpl.wind_cap_pct ?? 0);
+  const pvCapNum = Number(cpl.pv_cap_pct ?? 0);
+  const hasCap = cpl.wind_cap_pct !== undefined || cpl.pv_cap_pct !== undefined;
+  const effCapPct = hasCap ? Math.max(wCapNum, pvCapNum) : 0;
+  setBarPct("ovPolarCapBar", effCapPct, effCapPct < 15 && hasCap ? "is-warn" : "is-accent");
+  const capSumEl = document.getElementById("ovPolarCapSummary");
+  if (capSumEl) {
+    capSumEl.textContent = hasCap
+      ? `${t("devcfg.grpWind")} ${fmtNum(wCapNum, 0)}% · ${t("devcfg.grpPv")} ${fmtNum(pvCapNum, 0)}%`
+      : "--";
+  }
+
   const sc = (snap.static_meta && snap.static_meta.scada_command) || {};
   const pendingAck = Number(agc.pending_ack_count || 0);
-  document.getElementById("ovScadaCmd").textContent = sc.available
-    ? `YT:${sc.yt_count}/YK:${sc.yk_count}${pendingAck > 0 ? ` · ⏳${pendingAck}` : ""}`
-    : "--";
-  document.getElementById("ovScadaCmd").title = sc.channel || agc.command_channel || "scdfe_d";
+  const chName = sc.channel || agc.command_channel || "scdfe_d";
+  const scCmdEl = document.getElementById("ovScadaCmd");
+  if (scCmdEl) {
+    scCmdEl.textContent = sc.available
+      ? `YT:${sc.yt_count} · YK:${sc.yk_count}${pendingAck > 0 ? ` · ⏳${pendingAck}` : ""}`
+      : "--";
+    scCmdEl.title = chName;
+  }
 
   // 决策摘要与变动指令
   document.getElementById("ovDecisionCycle").textContent = `#${latest ? latest.cycle : 0}`;
@@ -1220,14 +1184,16 @@ function bindDiagramInteractions() {
     efFuelCell: { page: "agc-control", tab: "hydrogen" },
     efDcLoad: { page: "measurements" },
     efAcLoad: { page: "measurements" },
-    efWingDcBal: { page: "measurements" },
-    efWingDcRen: { page: "agc-control", tab: "dc-wind" },
-    efWingDcBess: { page: "agc-control", tab: "dc-grid-storage" },
-    efWingH2: { page: "agc-control", tab: "hydrogen" },
-    efWingAcBal: { page: "measurements" },
-    efWingAcMix: { page: "agc-control", tab: "all" },
-    efWingDg: { page: "agc-control", tab: "diesel" },
-    efWingAcBess: { page: "agc-control", tab: "ac-grid-storage" }
+    ovCardDcBal: { page: "measurements" },
+    ovCardDcRen: { page: "agc-control", tab: "dc-wind" },
+    ovCardDcBess: { page: "agc-control", tab: "dc-grid-storage" },
+    ovCardH2: { page: "agc-control", tab: "hydrogen" },
+    ovCardSysGuard: { page: "agc-control", tab: "all" },
+    ovCardAcBal: { page: "measurements" },
+    ovCardAcMix: { page: "agc-control", tab: "all" },
+    ovCardAcBess: { page: "agc-control", tab: "ac-grid-storage" },
+    ovCardDg: { page: "agc-control", tab: "diesel" },
+    ovCardPolarLink: { page: "commands" }
   };
   Object.entries(efNodeMap).forEach(([id, dest]) => {
     const el = document.getElementById(id);

@@ -437,7 +437,7 @@ function bindGlobalShellEvents() {
     }
   }, { passive: true });
 
-  // 主页快捷按钮与底部多标签分页切换
+  // 主页快捷按钮与底部三标签分页切换（决策摘要 / 变动指令 / 实时协同趋势）
   document.getElementById("ovGoAgcBtn")?.addEventListener("click", () => switchPage("agc-control"));
   document.querySelectorAll("#ovBottomTabs button").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -447,8 +447,16 @@ function bindGlobalShellEvents() {
       });
       const sumPane = document.getElementById("ovPaneSummary");
       const cmdPane = document.getElementById("ovPaneCommands");
+      const trendPane = document.getElementById("ovPaneTrend");
+      const trendTools = document.getElementById("ovTrendHeadTools");
       if (sumPane) sumPane.hidden = tab !== "summary";
       if (cmdPane) cmdPane.hidden = tab !== "commands";
+      if (trendPane) trendPane.hidden = tab !== "trend";
+      if (trendTools) trendTools.hidden = tab !== "trend";
+      if (tab === "trend" && typeof renderOverviewMiniTrendChart === "function") {
+        renderOverviewMiniTrendChart();
+        requestAnimationFrame(() => renderOverviewMiniTrendChart());
+      }
     });
   });
   document.getElementById("ovQuickCalcBtn")?.addEventListener("click", async () => {

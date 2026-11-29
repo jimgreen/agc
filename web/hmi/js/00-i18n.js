@@ -364,7 +364,11 @@ const I18N_DICT = {
     "overview.miniTrendTitle": "源荷储实时协同趋势",
     "overview.totalSoc": "总储能 SOC",
     "overview.dgLow": "⚠ 低于下限",
-    "overview.dgSafe": "✓ 安全区"
+    "overview.dgSafe": "✓ 安全区",
+    "overview.leftPanelTitle": "直流与氢能指标",
+    "overview.rightPanelTitle": "交流与运行指标",
+    "overview.islandGuard": "全站储能与孤岛状态",
+    "overview.polarChannel": "极地折算与四遥通道"
   },
   "en-US": {
     "app.title": "Qinling Microgrid AGC Console",
@@ -730,7 +734,11 @@ const I18N_DICT = {
     "overview.miniTrendTitle": "Live Power & SOC Trend",
     "overview.totalSoc": "Total BESS SOC",
     "overview.dgLow": "⚠ Below Min",
-    "overview.dgSafe": "✓ Safe Band"
+    "overview.dgSafe": "✓ Safe Band",
+    "overview.leftPanelTitle": "DC & Hydrogen Metrics",
+    "overview.rightPanelTitle": "AC & Runtime Metrics",
+    "overview.islandGuard": "System BESS & Island",
+    "overview.polarChannel": "Polar Cap & SCADA Link"
   },
   "ru-RU": {
     "app.title": "Консоль АРЧМ Циньлин",
@@ -1096,7 +1104,11 @@ const I18N_DICT = {
     "overview.miniTrendTitle": "Онлайн тренд мощности и SOC",
     "overview.totalSoc": "Общий SOC СНЭЭ",
     "overview.dgLow": "⚠ Ниже мин.",
-    "overview.dgSafe": "✓ В норме"
+    "overview.dgSafe": "✓ В норме",
+    "overview.leftPanelTitle": "Показатели DC и H2",
+    "overview.rightPanelTitle": "Показатели AC и связь",
+    "overview.islandGuard": "Общий СНЭЭ и остров",
+    "overview.polarChannel": "Полярн. коэф. и ТУ/ТР"
   }
 };
 
