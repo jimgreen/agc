@@ -44,7 +44,7 @@
         }
       })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=20261128-fix35" />
+    <link rel="stylesheet" href="/styles.css?v=20261129-fix36" />
   </head>
   <body>
     <div class="app-shell">
@@ -719,7 +719,7 @@
                       </div>
                     </div>
                   <div class="energy-flow-stage">
-                    <svg id="energyFlowSvg" class="ef-svg" viewBox="0 0 1000 460" preserveAspectRatio="xMidYMid meet" role="img" aria-label="交直流微电网与氢能全景流向图">
+                    <svg id="energyFlowSvg" class="ef-svg" viewBox="0 0 1360 460" preserveAspectRatio="xMidYMid meet" role="img" aria-label="交直流微电网与氢能全景流向图">
                       <defs>
                         <linearGradient id="efDcBusGrad" x1="0" y1="0" x2="0" y2="1">
                           <stop offset="0%" style="stop-color: var(--accent)" stop-opacity="0.32" />
@@ -740,243 +740,409 @@
                         </filter>
                       </defs>
 
-                      <!-- 顶部极简区段标题（无框） -->
-                      <text class="ef-zone-title" x="28" y="27" data-i18n="overview.dcSide">直流侧 (750V)</text>
-                      <text class="ef-zone-sub mono" id="efDcSummary" x="328" y="27" text-anchor="end">--</text>
+                      <!-- 顶部三区段极简标题条 -->
+                      <text class="ef-zone-title" x="18" y="27" data-i18n="overview.dcSide">直流侧 (750V)</text>
+                      <text class="ef-zone-sub mono" id="efDcSummary" x="486" y="27" text-anchor="end">--</text>
 
                       <g class="ef-green-header">
-                        <circle id="efQualityDot" cx="400" cy="22" r="4.2" class="ef-q-dot is-ok"></circle>
-                        <text class="ef-green-line mono" x="412" y="26">
+                        <circle id="efQualityDot" cx="566" cy="22" r="4.2" class="ef-q-dot is-ok"></circle>
+                        <text class="ef-green-line mono" x="578" y="26">
                           <tspan class="ef-muted-t" data-i18n="wb.kpiRen">绿电</tspan><tspan class="ef-muted-t"> </tspan><tspan id="efGreenPower" class="ef-strong-t">--</tspan>
                           <tspan class="ef-muted-t"> · </tspan><tspan class="ef-muted-t" data-i18n="wb.kpiShare">绿电比</tspan><tspan class="ef-muted-t"> </tspan><tspan id="efGreenShare" class="ef-ok-t">--</tspan>
                         </text>
-                        <text id="efDataQualityBadge" class="ef-q-text mono" x="602" y="26" text-anchor="end">OK</text>
+                        <text id="efDataQualityBadge" class="ef-q-text mono" x="796" y="26" text-anchor="end">OK</text>
                       </g>
 
-                      <text class="ef-zone-title" x="672" y="27" data-i18n="overview.acSide">交流侧 (380V)</text>
-                      <text class="ef-zone-sub mono" id="efAcSummary" x="972" y="27" text-anchor="end">--</text>
+                      <text class="ef-zone-title" x="874" y="27" data-i18n="overview.acSide">交流侧 (380V)</text>
+                      <text class="ef-zone-sub mono" id="efAcSummary" x="1342" y="27" text-anchor="end">--</text>
 
-                      <!-- 能量流连接支路（底层轨道 + 顶层流动虚线） -->
+                      <!-- ==================== 左翼：直流 750V 态势微舱（4 组实时卡片） ==================== -->
+                      <g class="ef-wing-dc">
+                        <!-- L1: 直流源荷平衡 -->
+                        <g class="ef-wing-card" id="efWingDcBal">
+                          <rect class="ef-wing-bg" x="16" y="50" width="208" height="84" rx="11" />
+                          <text class="ef-wing-title" x="28" y="69" data-i18n="overview.dcBalance">直流源荷平衡</text>
+                          <text class="ef-wing-badge mono" id="efDcNetTag" x="212" y="69" text-anchor="end">--</text>
+                          <text class="ef-wing-sub mono" id="efDcGenVal" x="28" y="88">⚡ -- kW</text>
+                          <rect class="ef-bar-track" x="28" y="93" width="184" height="5.5" rx="2.75" />
+                          <rect id="efDcGenBar" x="28" y="93" width="0" height="5.5" rx="2.75" fill="var(--accent)" />
+                          <text class="ef-wing-sub mono" id="efDcLoadBarVal" x="28" y="114">◈ -- kW</text>
+                          <rect class="ef-bar-track" x="28" y="119" width="184" height="5.5" rx="2.75" />
+                          <rect id="efDcLoadBar" x="28" y="119" width="0" height="5.5" rx="2.75" fill="#8B5CF6" />
+                        </g>
+
+                        <!-- L2: 直流风光消纳 -->
+                        <g class="ef-wing-card" id="efWingDcRen">
+                          <rect class="ef-wing-bg" x="16" y="146" width="208" height="84" rx="11" />
+                          <text class="ef-wing-title" x="28" y="166" data-i18n="overview.dcRenCap">直流风光消纳</text>
+                          <text class="ef-wing-badge is-ok mono" id="efDcRenUtil" x="212" y="166" text-anchor="end">--%</text>
+                          <text class="ef-wing-val mono" id="efDcRenMain" x="28" y="191">-- kW</text>
+                          <text class="ef-wing-sub mono" id="efDcCurtail" x="212" y="191" text-anchor="end">--</text>
+                          <rect class="ef-bar-track" x="28" y="204" width="184" height="7" rx="3.5" />
+                          <rect id="efDcRenBar" x="28" y="204" width="0" height="7" rx="3.5" fill="var(--ok)" />
+                        </g>
+
+                        <!-- L3: 直流储能裕度 -->
+                        <g class="ef-wing-card" id="efWingDcBess">
+                          <rect class="ef-wing-bg" x="16" y="242" width="208" height="84" rx="11" />
+                          <text class="ef-wing-title" x="28" y="262" data-i18n="overview.dcBessGuard">直流储能裕度</text>
+                          <text class="ef-wing-badge mono" id="efDcBessMode" x="212" y="262" text-anchor="end">--</text>
+                          <text class="ef-wing-val mono" id="efDcBessSocBig" x="28" y="287">--%</text>
+                          <text class="ef-wing-sub mono" id="efDcBessPwr" x="212" y="287" text-anchor="end">-- kW</text>
+                          <rect class="ef-bar-track" x="28" y="300" width="184" height="7" rx="3.5" />
+                          <rect id="efDcSocSafe" x="65" y="300" width="128" height="7" fill="var(--ok-soft)" />
+                          <rect id="efDcSocFill" x="28" y="300" width="0" height="7" rx="3.5" fill="var(--ok)" />
+                        </g>
+
+                        <!-- L4: 氢电耦合回路 -->
+                        <g class="ef-wing-card" id="efWingH2">
+                          <rect class="ef-wing-bg" x="16" y="338" width="208" height="84" rx="11" />
+                          <text class="ef-wing-title" x="28" y="358" data-i18n="overview.h2Couple">氢电耦合回路</text>
+                          <text class="ef-wing-badge mono" id="efH2PressTag" x="212" y="358" text-anchor="end">-- MPa</text>
+                          <text class="ef-wing-val mono" id="efH2NetPwr" x="28" y="383">-- kW</text>
+                          <text class="ef-wing-sub mono" id="efH2FlowTag" x="212" y="383" text-anchor="end">-- Nm³/h</text>
+                          <rect class="ef-bar-track" x="28" y="396" width="184" height="7" rx="3.5" />
+                          <rect id="efH2SocBar" x="28" y="396" width="0" height="7" rx="3.5" fill="var(--accent)" />
+                        </g>
+                      </g>
+
+                      <!-- ==================== 能量流连接支路（底层轨道 + 顶层流动虚线） ==================== -->
                       <g class="ef-links">
-                        <!-- 直流侧 4 支路 -->
-                        <path class="ef-rail" d="M 262 88 L 342 88" />
-                        <path id="efFlowDcWind" class="ef-flow" stroke="#0EA5E9" d="M 262 88 L 342 88" />
+                        <!-- 直流侧 4 支路 (446 -> 492) -->
+                        <path class="ef-rail" d="M 446 92 L 492 92" />
+                        <path id="efFlowDcWind" class="ef-flow" stroke="#0EA5E9" d="M 446 92 L 492 92" />
 
-                        <path class="ef-rail" d="M 262 190 L 342 190" />
-                        <path id="efFlowDcPv" class="ef-flow" stroke="#F59E0B" d="M 262 190 L 342 190" />
+                        <path class="ef-rail" d="M 446 188 L 492 188" />
+                        <path id="efFlowDcPv" class="ef-flow" stroke="#F59E0B" d="M 446 188 L 492 188" />
 
-                        <path class="ef-rail" d="M 262 292 L 342 292" />
-                        <path id="efFlowDcStorage" class="ef-flow" stroke="#10B981" d="M 262 292 L 342 292" />
+                        <path class="ef-rail" d="M 446 284 L 492 284" />
+                        <path id="efFlowDcStorage" class="ef-flow" stroke="#10B981" d="M 446 284 L 492 284" />
 
-                        <path class="ef-rail" d="M 342 394 L 262 394" />
-                        <path id="efFlowDcLoad" class="ef-flow" stroke="#8B5CF6" d="M 342 394 L 262 394" />
+                        <path class="ef-rail" d="M 492 380 L 446 380" />
+                        <path id="efFlowDcLoad" class="ef-flow" stroke="#8B5CF6" d="M 492 380 L 446 380" />
 
-                        <!-- 中间上方：DC/AC 双向变流桥 -->
-                        <path class="ef-rail" d="M 348 134 L 474 134" />
-                        <path id="efFlowAcdcL" class="ef-flow" stroke="#38BDF8" d="M 348 134 L 474 134" />
-                        <path class="ef-rail" d="M 526 134 L 652 134" />
-                        <path id="efFlowAcdcR" class="ef-flow" stroke="#38BDF8" d="M 526 134 L 652 134" />
+                        <!-- 中枢上方：DC/AC 双向变流桥 (498 -> 652 / 708 -> 862) -->
+                        <path class="ef-rail" d="M 498 114 L 652 114" />
+                        <path id="efFlowAcdcL" class="ef-flow" stroke="#38BDF8" d="M 498 114 L 652 114" />
+                        <path class="ef-rail" d="M 708 114 L 862 114" />
+                        <path id="efFlowAcdcR" class="ef-flow" stroke="#38BDF8" d="M 708 114 L 862 114" />
 
-                        <!-- 中间下方：氢能闭环流路 AC -> 电制氢 -> 储氢罐 -> 燃料电池 -> DC -->
-                        <path class="ef-rail" d="M 652 246 L 604 246" />
-                        <path id="efFlowElzIn" class="ef-flow" stroke="#06B6D4" d="M 652 246 L 604 246" />
-                        <path class="ef-rail" d="M 560 246 L 512 246 Q 500 246 500 258 L 500 292" />
-                        <path id="efFlowElzH2" class="ef-flow" stroke="#38BDF8" d="M 560 246 L 512 246 Q 500 246 500 258 L 500 292" />
+                        <!-- 中枢下方：无文字碰撞氢能闭环 AC(862) -> 电制氢(790,244) -> 储氢罐(680,318) -> 燃料电池(570,386) -> DC(498) -->
+                        <path class="ef-rail" d="M 862 244 L 810 244" />
+                        <path id="efFlowElzIn" class="ef-flow" stroke="#06B6D4" d="M 862 244 L 810 244" />
+                        <path class="ef-rail" d="M 770 244 L 692 244 Q 680 244 680 256 L 680 286" />
+                        <path id="efFlowElzH2" class="ef-flow" stroke="#38BDF8" d="M 770 244 L 692 244 Q 680 244 680 256 L 680 286" />
 
-                        <path class="ef-rail" d="M 500 356 L 500 390 Q 500 402 488 402 L 440 402" />
-                        <path id="efFlowFcH2" class="ef-flow" stroke="#38BDF8" d="M 500 356 L 500 390 Q 500 402 488 402 L 440 402" />
-                        <path class="ef-rail" d="M 396 402 L 348 402" />
-                        <path id="efFlowFcOut" class="ef-flow" stroke="#10B981" d="M 396 402 L 348 402" />
+                        <path class="ef-rail" d="M 680 350 L 680 374 Q 680 386 668 386 L 590 386" />
+                        <path id="efFlowFcH2" class="ef-flow" stroke="#38BDF8" d="M 680 350 L 680 374 Q 680 386 668 386 L 590 386" />
+                        <path class="ef-rail" d="M 550 386 L 498 386" />
+                        <path id="efFlowFcOut" class="ef-flow" stroke="#10B981" d="M 550 386 L 498 386" />
 
-                        <!-- 交流侧 5 支路 -->
-                        <path class="ef-rail" d="M 738 82 L 658 82" />
-                        <path id="efFlowAcWind" class="ef-flow" stroke="#0EA5E9" d="M 738 82 L 658 82" />
+                        <!-- 交流侧 5 支路 (914 -> 868) -->
+                        <path class="ef-rail" d="M 914 83 L 868 83" />
+                        <path id="efFlowAcWind" class="ef-flow" stroke="#0EA5E9" d="M 914 83 L 868 83" />
 
-                        <path class="ef-rail" d="M 738 160 L 658 160" />
-                        <path id="efFlowAcPv" class="ef-flow" stroke="#F59E0B" d="M 738 160 L 658 160" />
+                        <path class="ef-rail" d="M 914 159 L 868 159" />
+                        <path id="efFlowAcPv" class="ef-flow" stroke="#F59E0B" d="M 914 159 L 868 159" />
 
-                        <path class="ef-rail" d="M 738 238 L 658 238" />
-                        <path id="efFlowAcStorage" class="ef-flow" stroke="#10B981" d="M 738 238 L 658 238" />
+                        <path class="ef-rail" d="M 914 235 L 868 235" />
+                        <path id="efFlowAcStorage" class="ef-flow" stroke="#10B981" d="M 914 235 L 868 235" />
 
-                        <path class="ef-rail" d="M 738 316 L 658 316" />
-                        <path id="efFlowDiesel" class="ef-flow" stroke="#EF4444" d="M 738 316 L 658 316" />
+                        <path class="ef-rail" d="M 914 311 L 868 311" />
+                        <path id="efFlowDiesel" class="ef-flow" stroke="#EF4444" d="M 914 311 L 868 311" />
 
-                        <path class="ef-rail" d="M 658 394 L 738 394" />
-                        <path id="efFlowAcLoad" class="ef-flow" stroke="#8B5CF6" d="M 658 394 L 738 394" />
+                        <path class="ef-rail" d="M 868 387 L 914 387" />
+                        <path id="efFlowAcLoad" class="ef-flow" stroke="#8B5CF6" d="M 868 387 L 914 387" />
                       </g>
 
-                      <!-- 两根垂直电气母线 -->
+                      <!-- 两根垂直发光电气母线 -->
                       <g class="ef-buses">
-                        <rect x="342" y="54" width="6" height="370" rx="3" fill="url(#efDcBusGrad)" filter="url(#efSoftGlow)" />
-                        <text class="ef-bus-cap ef-bus-cap-dc mono" x="345" y="47" text-anchor="middle">DC 750V</text>
-                        <text class="ef-bus-foot" x="345" y="444" text-anchor="middle" data-i18n="overview.dcBus">直流母线</text>
+                        <rect x="492" y="52" width="6" height="370" rx="3" fill="url(#efDcBusGrad)" filter="url(#efSoftGlow)" />
+                        <text class="ef-bus-cap ef-bus-cap-dc mono" x="495" y="45" text-anchor="middle">DC 750V</text>
+                        <text class="ef-bus-foot" x="495" y="444" text-anchor="middle" data-i18n="overview.dcBus">直流母线</text>
 
-                        <rect x="652" y="54" width="6" height="370" rx="3" fill="url(#efAcBusGrad)" filter="url(#efSoftGlow)" />
-                        <text class="ef-bus-cap ef-bus-cap-ac mono" x="655" y="47" text-anchor="middle">AC 380V</text>
-                        <text class="ef-bus-foot" x="655" y="444" text-anchor="middle" data-i18n="overview.acBus">交流母线</text>
+                        <rect x="862" y="52" width="6" height="370" rx="3" fill="url(#efAcBusGrad)" filter="url(#efSoftGlow)" />
+                        <text class="ef-bus-cap ef-bus-cap-ac mono" x="865" y="45" text-anchor="middle">AC 380V</text>
+                        <text class="ef-bus-foot" x="865" y="444" text-anchor="middle" data-i18n="overview.acBus">交流母线</text>
                       </g>
 
-                      <!-- 直流侧节点（左） -->
+                      <!-- ==================== 直流侧圆角玻璃节点卡（左文右图） ==================== -->
                       <g class="ef-node" id="efDcWind">
-                        <circle class="ef-node-disc" cx="240" cy="88" r="21" stroke="#0EA5E9" />
-                        <path class="ef-icon" stroke="#0EA5E9" d="M240 88 L240 74 M240 88 L252 95 M240 88 L228 95 M240 88 L240 101" />
-                        <text class="ef-n-title" x="208" y="73" text-anchor="end"><tspan data-i18n="cat.dcWind">直流风电</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 10台</tspan></text>
-                        <text class="ef-n-val mono" x="208" y="95" text-anchor="end" data-ef-cur>--</text>
-                        <text class="ef-n-sub mono" x="208" y="114" text-anchor="end" data-ef-sub>--</text>
+                        <rect class="ef-node-card" x="244" y="53" width="202" height="78" rx="12" />
+                        <circle class="ef-node-disc" cx="418" cy="92" r="19" stroke="#0EA5E9" />
+                        <path class="ef-icon" stroke="#0EA5E9" d="M418 92 L418 79 M418 92 L429 98 M418 92 L407 98 M418 92 L418 104" />
+                        <text class="ef-n-title" x="256" y="74" text-anchor="start"><tspan data-i18n="cat.dcWind">直流风电</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 10台</tspan></text>
+                        <text class="ef-n-val mono" x="256" y="98" text-anchor="start" data-ef-cur>--</text>
+                        <text class="ef-n-sub mono" x="256" y="117" text-anchor="start" data-ef-sub>--</text>
                       </g>
 
                       <g class="ef-node" id="efDcPv">
-                        <circle class="ef-node-disc" cx="240" cy="190" r="21" stroke="#F59E0B" />
-                        <circle class="ef-icon" cx="240" cy="190" r="5.5" stroke="#F59E0B" />
-                        <path class="ef-icon" stroke="#F59E0B" d="M240 179 v-3 M240 204 v-3 M229 190 h-3 M254 190 h-3 M232 182 l-2-2 M250 200 l-2-2 M248 182 l2-2 M230 200 l2-2" />
-                        <text class="ef-n-title" x="208" y="175" text-anchor="end"><tspan data-i18n="cat.dcPv">直流光伏</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 3台</tspan></text>
-                        <text class="ef-n-val mono" x="208" y="197" text-anchor="end" data-ef-cur>--</text>
-                        <text class="ef-n-sub mono" x="208" y="216" text-anchor="end" data-ef-sub>--</text>
+                        <rect class="ef-node-card" x="244" y="149" width="202" height="78" rx="12" />
+                        <circle class="ef-node-disc" cx="418" cy="188" r="19" stroke="#F59E0B" />
+                        <circle class="ef-icon" cx="418" cy="188" r="5" stroke="#F59E0B" />
+                        <path class="ef-icon" stroke="#F59E0B" d="M418 178 v-3 M418 201 v-3 M408 188 h-3 M431 188 h-3 M411 181 l-2-2 M427 197 l-2-2 M425 181 l2-2 M409 197 l2-2" />
+                        <text class="ef-n-title" x="256" y="170" text-anchor="start"><tspan data-i18n="cat.dcPv">直流光伏</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 3台</tspan></text>
+                        <text class="ef-n-val mono" x="256" y="194" text-anchor="start" data-ef-cur>--</text>
+                        <text class="ef-n-sub mono" x="256" y="213" text-anchor="start" data-ef-sub>--</text>
                       </g>
 
                       <g class="ef-node" id="efDcStorage">
-                        <circle class="ef-node-disc" cx="240" cy="292" r="21" stroke="rgba(16,185,129,0.28)" />
-                        <circle class="ef-soc-ring" data-ef-ring cx="240" cy="292" r="21" stroke="#10B981" stroke-dasharray="131.95" stroke-dashoffset="131.95" transform="rotate(-90 240 292)" />
-                        <rect class="ef-icon" x="231" y="286" width="16" height="12" rx="2" stroke="#10B981" />
-                        <path class="ef-icon" stroke="#10B981" d="M249 289 v6" />
-                        <text class="ef-n-title" x="208" y="277" text-anchor="end"><tspan data-i18n="cat.dcStorage">直流储能</tspan><tspan class="ef-n-meta mono" data-ef-meta> · SOC --</tspan></text>
-                        <text class="ef-n-val mono" x="208" y="299" text-anchor="end" data-ef-cur>--</text>
-                        <text class="ef-n-sub mono" x="208" y="318" text-anchor="end" data-ef-sub>--</text>
+                        <rect class="ef-node-card" x="244" y="245" width="202" height="78" rx="12" />
+                        <circle class="ef-node-disc" cx="418" cy="284" r="19" stroke="rgba(16,185,129,0.28)" />
+                        <circle class="ef-soc-ring" data-ef-ring cx="418" cy="284" r="19" stroke="#10B981" stroke-dasharray="119.38" stroke-dashoffset="119.38" transform="rotate(-90 418 284)" />
+                        <rect class="ef-icon" x="410" y="278" width="15" height="11" rx="2" stroke="#10B981" />
+                        <path class="ef-icon" stroke="#10B981" d="M427 281 v5" />
+                        <text class="ef-n-title" x="256" y="266" text-anchor="start"><tspan data-i18n="cat.dcStorage">直流储能</tspan><tspan class="ef-n-meta mono" data-ef-meta> · SOC --</tspan></text>
+                        <text class="ef-n-val mono" x="256" y="290" text-anchor="start" data-ef-cur>--</text>
+                        <text class="ef-n-sub mono" x="256" y="309" text-anchor="start" data-ef-sub>--</text>
                       </g>
 
                       <g class="ef-node" id="efDcLoad">
-                        <circle class="ef-node-disc" cx="240" cy="394" r="21" stroke="#8B5CF6" />
-                        <path class="ef-icon" stroke="#8B5CF6" d="M242 383 l-7 11 h6 l-2 10 8-12 h-6 z" />
-                        <text class="ef-n-title" x="208" y="379" text-anchor="end"><tspan data-i18n="cat.dcLoad">直流负荷</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 750V</tspan></text>
-                        <text class="ef-n-val mono" x="208" y="401" text-anchor="end" data-ef-cur>--</text>
-                        <text class="ef-n-sub mono" x="208" y="420" text-anchor="end" data-ef-sub>--</text>
+                        <rect class="ef-node-card" x="244" y="341" width="202" height="78" rx="12" />
+                        <circle class="ef-node-disc" cx="418" cy="380" r="19" stroke="#8B5CF6" />
+                        <path class="ef-icon" stroke="#8B5CF6" d="M420 370 l-6 10 h5 l-2 9 7-11 h-5 z" />
+                        <text class="ef-n-title" x="256" y="362" text-anchor="start"><tspan data-i18n="cat.dcLoad">直流负荷</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 750V</tspan></text>
+                        <text class="ef-n-val mono" x="256" y="386" text-anchor="start" data-ef-cur>--</text>
+                        <text class="ef-n-sub mono" x="256" y="405" text-anchor="start" data-ef-sub>--</text>
                       </g>
 
-                      <!-- 中枢耦合节点：DC/AC 变流 + 氢能闭环 -->
+                      <!-- ==================== 中枢耦合节点：DC/AC 变流星环 + 无碰撞氢能三联环 ==================== -->
                       <g class="ef-node" id="efAcdc">
-                        <circle class="ef-node-disc ef-node-hub" cx="500" cy="134" r="25" stroke="var(--accent)" />
-                        <text class="ef-hub-tag mono" x="500" y="131" text-anchor="middle">DC/AC</text>
-                        <text class="ef-hub-dir mono" data-ef-dir x="500" y="147" text-anchor="middle">↔</text>
-                        <text class="ef-n-title" x="500" y="95" text-anchor="middle"><tspan data-i18n="cat.converter">DC/AC 变流</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 2×300 kW</tspan></text>
-                        <text class="ef-n-val mono" x="500" y="180" text-anchor="middle" data-ef-cur>--</text>
-                        <text class="ef-n-sub mono" x="500" y="199" text-anchor="middle" data-ef-sub>--</text>
+                        <circle class="ef-hub-halo" cx="680" cy="114" r="35" />
+                        <circle class="ef-node-disc ef-node-hub" cx="680" cy="114" r="27" stroke="var(--accent)" />
+                        <text class="ef-hub-tag mono" x="680" y="111" text-anchor="middle">DC/AC</text>
+                        <text class="ef-hub-dir mono" data-ef-dir x="680" y="128" text-anchor="middle">↔</text>
+                        <text class="ef-n-title" x="680" y="70" text-anchor="middle"><tspan data-i18n="cat.converter">DC/AC 变流</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 2×300 kW</tspan></text>
+                        <text class="ef-n-val mono" x="680" y="164" text-anchor="middle" data-ef-cur>--</text>
+                        <text class="ef-n-sub mono" x="680" y="183" text-anchor="middle" data-ef-sub>--</text>
                       </g>
 
-                      <!-- 电制氢 -->
+                      <!-- 电制氢（上标题 · 中圆盘 · 下读数，完全避让左右管道） -->
                       <g class="ef-node" id="efElectrolyzer">
-                        <circle class="ef-node-disc" cx="582" cy="246" r="20" stroke="#06B6D4" />
-                        <text class="ef-hub-tag mono" x="582" y="250" text-anchor="middle" fill="#06B6D4">H₂↑</text>
-                        <text class="ef-n-title" x="554" y="230" text-anchor="end" data-i18n="cat.electrolyzer">电制氢</text>
-                        <text class="ef-n-val-sm mono" x="554" y="250" text-anchor="end" data-ef-cur>--</text>
-                        <text class="ef-n-sub mono" x="554" y="268" text-anchor="end" data-ef-meta>--</text>
+                        <circle class="ef-node-disc" cx="790" cy="244" r="20" stroke="#06B6D4" />
+                        <text class="ef-hub-tag mono" x="790" y="248" text-anchor="middle" fill="#06B6D4">H₂↑</text>
+                        <text class="ef-n-title" x="790" y="216" text-anchor="middle" data-i18n="cat.electrolyzer">电制氢</text>
+                        <text class="ef-n-val-sm mono" x="790" y="282" text-anchor="middle" data-ef-cur>--</text>
+                        <text class="ef-n-sub mono" x="790" y="300" text-anchor="middle" data-ef-meta>--</text>
                       </g>
 
                       <!-- 储氢罐（中央环形 SOC 仪表） -->
                       <g class="ef-node" id="efHydroTank">
-                        <circle class="ef-node-disc ef-node-hub" cx="500" cy="324" r="32" stroke="rgba(56,189,248,0.28)" />
-                        <circle class="ef-soc-ring" data-ef-ring cx="500" cy="324" r="32" stroke="var(--accent)" stroke-dasharray="201.06" stroke-dashoffset="201.06" transform="rotate(-90 500 324)" />
-                        <text class="ef-tank-pct mono" x="500" y="320" text-anchor="middle" data-ef-cur>--</text>
-                        <text class="ef-tank-sub mono" x="500" y="339" text-anchor="middle" data-ef-meta>--</text>
-                        <text class="ef-n-title" x="456" y="328" text-anchor="end" data-i18n="cat.hydroTank">储氢罐</text>
+                        <circle class="ef-node-disc ef-node-hub" cx="680" cy="318" r="32" stroke="rgba(56,189,248,0.28)" />
+                        <circle class="ef-soc-ring" data-ef-ring cx="680" cy="318" r="32" stroke="var(--accent)" stroke-dasharray="201.06" stroke-dashoffset="201.06" transform="rotate(-90 680 318)" />
+                        <text class="ef-tank-pct mono" x="680" y="314" text-anchor="middle" data-ef-cur>--</text>
+                        <text class="ef-tank-sub mono" x="680" y="333" text-anchor="middle" data-ef-meta>--</text>
+                        <text class="ef-n-title" x="638" y="318" text-anchor="end" data-i18n="cat.hydroTank">储氢罐</text>
                       </g>
 
-                      <!-- 燃料电池 -->
+                      <!-- 燃料电池（与电制氢对角对称，上标题 · 中圆盘 · 下读数） -->
                       <g class="ef-node" id="efFuelCell">
-                        <circle class="ef-node-disc" cx="418" cy="402" r="20" stroke="#10B981" />
-                        <text class="ef-hub-tag mono" x="418" y="406" text-anchor="middle" fill="#10B981">FC</text>
-                        <text class="ef-n-title" x="448" y="388" text-anchor="start" data-i18n="cat.fuelCell">燃料电池</text>
-                        <text class="ef-n-val-sm mono" x="448" y="408" text-anchor="start" data-ef-cur>--</text>
-                        <text class="ef-n-sub mono" x="448" y="426" text-anchor="start" data-ef-meta>--</text>
+                        <circle class="ef-node-disc" cx="570" cy="386" r="20" stroke="#10B981" />
+                        <text class="ef-hub-tag mono" x="570" y="390" text-anchor="middle" fill="#10B981">FC</text>
+                        <text class="ef-n-title" x="570" y="358" text-anchor="middle" data-i18n="cat.fuelCell">燃料电池</text>
+                        <text class="ef-n-val-sm mono" x="570" y="424" text-anchor="middle" data-ef-cur>--</text>
+                        <text class="ef-n-sub mono" x="570" y="442" text-anchor="middle" data-ef-meta>--</text>
                       </g>
 
-                      <!-- 交流侧节点（右） -->
+                      <!-- ==================== 交流侧圆角玻璃节点卡（左图右文） ==================== -->
                       <g class="ef-node" id="efAcWind">
-                        <circle class="ef-node-disc" cx="760" cy="82" r="20" stroke="#0EA5E9" />
-                        <path class="ef-icon" stroke="#0EA5E9" d="M760 82 L760 69 M760 82 L771 89 M760 82 L749 89 M760 82 L760 95" />
-                        <text class="ef-n-title" x="792" y="68" text-anchor="start"><tspan data-i18n="cat.acWind">交流风电</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 1台</tspan></text>
-                        <text class="ef-n-val mono" x="792" y="89" text-anchor="start" data-ef-cur>--</text>
-                        <text class="ef-n-sub mono" x="792" y="108" text-anchor="start" data-ef-sub>--</text>
+                        <rect class="ef-node-card" x="914" y="50" width="202" height="66" rx="11" />
+                        <circle class="ef-node-disc" cx="940" cy="83" r="17.5" stroke="#0EA5E9" />
+                        <path class="ef-icon" stroke="#0EA5E9" d="M940 83 L940 71 M940 83 L950 89 M940 83 L930 89 M940 83 L940 94" />
+                        <text class="ef-n-title" x="966" y="68" text-anchor="start"><tspan data-i18n="cat.acWind">交流风电</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 1台</tspan></text>
+                        <text class="ef-n-val mono" x="966" y="89" text-anchor="start" data-ef-cur>--</text>
+                        <text class="ef-n-sub mono" x="966" y="106" text-anchor="start" data-ef-sub>--</text>
                       </g>
 
                       <g class="ef-node" id="efAcPv">
-                        <circle class="ef-node-disc" cx="760" cy="160" r="20" stroke="#F59E0B" />
-                        <circle class="ef-icon" cx="760" cy="160" r="5" stroke="#F59E0B" />
-                        <path class="ef-icon" stroke="#F59E0B" d="M760 150 v-3 M760 173 v-3 M750 160 h-3 M773 160 h-3" />
-                        <text class="ef-n-title" x="792" y="146" text-anchor="start"><tspan data-i18n="cat.acPv">交流光伏</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 1台</tspan></text>
-                        <text class="ef-n-val mono" x="792" y="167" text-anchor="start" data-ef-cur>--</text>
-                        <text class="ef-n-sub mono" x="792" y="186" text-anchor="start" data-ef-sub>--</text>
+                        <rect class="ef-node-card" x="914" y="126" width="202" height="66" rx="11" />
+                        <circle class="ef-node-disc" cx="940" cy="159" r="17.5" stroke="#F59E0B" />
+                        <circle class="ef-icon" cx="940" cy="159" r="4.8" stroke="#F59E0B" />
+                        <path class="ef-icon" stroke="#F59E0B" d="M940 150 v-2.5 M940 170.5 v-2.5 M931 159 h-2.5 M951.5 159 h-2.5" />
+                        <text class="ef-n-title" x="966" y="144" text-anchor="start"><tspan data-i18n="cat.acPv">交流光伏</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 1台</tspan></text>
+                        <text class="ef-n-val mono" x="966" y="165" text-anchor="start" data-ef-cur>--</text>
+                        <text class="ef-n-sub mono" x="966" y="182" text-anchor="start" data-ef-sub>--</text>
                       </g>
 
                       <g class="ef-node" id="efAcStorage">
-                        <circle class="ef-node-disc" cx="760" cy="238" r="20" stroke="rgba(16,185,129,0.28)" />
-                        <circle class="ef-soc-ring" data-ef-ring cx="760" cy="238" r="20" stroke="#10B981" stroke-dasharray="125.66" stroke-dashoffset="125.66" transform="rotate(-90 760 238)" />
-                        <rect class="ef-icon" x="751" y="232" width="16" height="12" rx="2" stroke="#10B981" />
-                        <path class="ef-icon" stroke="#10B981" d="M769 235 v6" />
-                        <text class="ef-n-title" x="792" y="224" text-anchor="start"><tspan data-i18n="cat.acStorage">交流储能</tspan><tspan class="ef-n-meta mono" data-ef-meta> · SOC --</tspan></text>
-                        <text class="ef-n-val mono" x="792" y="245" text-anchor="start" data-ef-cur>--</text>
-                        <text class="ef-n-sub mono" x="792" y="264" text-anchor="start" data-ef-sub>--</text>
+                        <rect class="ef-node-card" x="914" y="202" width="202" height="66" rx="11" />
+                        <circle class="ef-node-disc" cx="940" cy="235" r="17.5" stroke="rgba(16,185,129,0.28)" />
+                        <circle class="ef-soc-ring" data-ef-ring cx="940" cy="235" r="17.5" stroke="#10B981" stroke-dasharray="109.96" stroke-dashoffset="109.96" transform="rotate(-90 940 235)" />
+                        <rect class="ef-icon" x="932" y="230" width="14" height="10" rx="2" stroke="#10B981" />
+                        <path class="ef-icon" stroke="#10B981" d="M948 232.5 v5" />
+                        <text class="ef-n-title" x="966" y="220" text-anchor="start"><tspan data-i18n="cat.acStorage">交流储能</tspan><tspan class="ef-n-meta mono" data-ef-meta> · SOC --</tspan></text>
+                        <text class="ef-n-val mono" x="966" y="241" text-anchor="start" data-ef-cur>--</text>
+                        <text class="ef-n-sub mono" x="966" y="258" text-anchor="start" data-ef-sub>--</text>
                       </g>
 
                       <g class="ef-node" id="efDiesel">
-                        <circle class="ef-node-disc" cx="760" cy="316" r="20" stroke="#EF4444" />
-                        <text class="ef-hub-tag mono" x="760" y="320" text-anchor="middle" fill="#EF4444">DG</text>
-                        <text class="ef-n-title" x="792" y="302" text-anchor="start"><tspan data-i18n="cat.diesel">柴油发电</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 下限 --</tspan></text>
-                        <text class="ef-n-val mono" x="792" y="323" text-anchor="start" data-ef-cur>--</text>
-                        <text class="ef-n-sub mono" x="792" y="342" text-anchor="start" data-ef-sub>--</text>
+                        <rect class="ef-node-card" x="914" y="278" width="202" height="66" rx="11" />
+                        <circle class="ef-node-disc" cx="940" cy="311" r="17.5" stroke="#EF4444" />
+                        <text class="ef-hub-tag mono" x="940" y="315" text-anchor="middle" fill="#EF4444">DG</text>
+                        <text class="ef-n-title" x="966" y="296" text-anchor="start"><tspan data-i18n="cat.diesel">柴发</tspan><tspan class="ef-n-meta mono" data-ef-meta> · ↧ --</tspan></text>
+                        <text class="ef-n-val mono" x="966" y="317" text-anchor="start" data-ef-cur>--</text>
+                        <text class="ef-n-sub mono" x="966" y="334" text-anchor="start" data-ef-sub>--</text>
                       </g>
 
                       <g class="ef-node" id="efAcLoad">
-                        <circle class="ef-node-disc" cx="760" cy="394" r="20" stroke="#8B5CF6" />
-                        <path class="ef-icon" stroke="#8B5CF6" d="M762 383 l-7 11 h6 l-2 10 8-12 h-6 z" />
-                        <text class="ef-n-title" x="792" y="380" text-anchor="start"><tspan data-i18n="cat.acLoad">交流负荷</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 380V</tspan></text>
-                        <text class="ef-n-val mono" x="792" y="401" text-anchor="start" data-ef-cur>--</text>
-                        <text class="ef-n-sub mono" x="792" y="420" text-anchor="start" data-ef-sub>--</text>
+                        <rect class="ef-node-card" x="914" y="354" width="202" height="66" rx="11" />
+                        <circle class="ef-node-disc" cx="940" cy="387" r="17.5" stroke="#8B5CF6" />
+                        <path class="ef-icon" stroke="#8B5CF6" d="M942 377 l-6 10 h5 l-2 9 7-11 h-5 z" />
+                        <text class="ef-n-title" x="966" y="372" text-anchor="start"><tspan data-i18n="cat.acLoad">交流负荷</tspan><tspan class="ef-n-meta mono" data-ef-meta> · 380V</tspan></text>
+                        <text class="ef-n-val mono" x="966" y="393" text-anchor="start" data-ef-cur>--</text>
+                        <text class="ef-n-sub mono" x="966" y="410" text-anchor="start" data-ef-sub>--</text>
+                      </g>
+
+                      <!-- ==================== 右翼：交流 380V 态势微舱（4 组实时卡片） ==================== -->
+                      <g class="ef-wing-ac">
+                        <!-- R1: 交流源荷平衡 -->
+                        <g class="ef-wing-card" id="efWingAcBal">
+                          <rect class="ef-wing-bg" x="1136" y="50" width="208" height="84" rx="11" />
+                          <text class="ef-wing-title" x="1148" y="69" data-i18n="overview.acBalance">交流源荷平衡</text>
+                          <text class="ef-wing-badge mono" id="efAcNetTag" x="1332" y="69" text-anchor="end">--</text>
+                          <text class="ef-wing-sub mono" id="efAcGenVal" x="1148" y="88">⚡ -- kW</text>
+                          <rect class="ef-bar-track" x="1148" y="93" width="184" height="5.5" rx="2.75" />
+                          <rect id="efAcGenBar" x="1148" y="93" width="0" height="5.5" rx="2.75" fill="var(--ok)" />
+                          <text class="ef-wing-sub mono" id="efAcLoadBarVal" x="1148" y="114">◈ -- kW</text>
+                          <rect class="ef-bar-track" x="1148" y="119" width="184" height="5.5" rx="2.75" />
+                          <rect id="efAcLoadBar" x="1148" y="119" width="0" height="5.5" rx="2.75" fill="#8B5CF6" />
+                        </g>
+
+                        <!-- R2: 交流电源结构（风/光/储/柴四色堆叠条） -->
+                        <g class="ef-wing-card" id="efWingAcMix">
+                          <rect class="ef-wing-bg" x="1136" y="146" width="208" height="84" rx="11" />
+                          <text class="ef-wing-title" x="1148" y="166" data-i18n="overview.acMix">交流电源结构</text>
+                          <text class="ef-wing-badge is-ok mono" id="efAcCleanPct" x="1332" y="166" text-anchor="end">--%</text>
+                          <text class="ef-wing-sub mono" id="efAcMixText" x="1148" y="191">--</text>
+                          <rect class="ef-bar-track" x="1148" y="204" width="184" height="7" rx="3.5" />
+                          <rect id="efMixWind" x="1148" y="204" width="0" height="7" fill="#0EA5E9" />
+                          <rect id="efMixPv" x="1148" y="204" width="0" height="7" fill="#F59E0B" />
+                          <rect id="efMixBess" x="1148" y="204" width="0" height="7" fill="#10B981" />
+                          <rect id="efMixDg" x="1148" y="204" width="0" height="7" fill="#EF4444" />
+                        </g>
+
+                        <!-- R3: 柴发负载保护 -->
+                        <g class="ef-wing-card" id="efWingDg">
+                          <rect class="ef-wing-bg" x="1136" y="242" width="208" height="84" rx="11" />
+                          <text class="ef-wing-title" x="1148" y="262" data-i18n="overview.dgGuard">柴发负载保护</text>
+                          <text class="ef-wing-badge mono" id="efDgStateTag" x="1332" y="262" text-anchor="end">--</text>
+                          <text class="ef-wing-val mono" id="efDgMainVal" x="1148" y="287">-- kW</text>
+                          <text class="ef-wing-sub mono" id="efDgMinTag" x="1332" y="287" text-anchor="end">↧ -- kW</text>
+                          <rect class="ef-bar-track" x="1148" y="300" width="184" height="7" rx="3.5" />
+                          <rect id="efDgLoadFill" x="1148" y="300" width="0" height="7" rx="3.5" fill="var(--ok)" />
+                          <line id="efDgMinTick" x1="1148" y1="298" x2="1148" y2="309" stroke="var(--warn)" stroke-width="2" />
+                        </g>
+
+                        <!-- R4: 交流储能裕度 -->
+                        <g class="ef-wing-card" id="efWingAcBess">
+                          <rect class="ef-wing-bg" x="1136" y="338" width="208" height="84" rx="11" />
+                          <text class="ef-wing-title" x="1148" y="358" data-i18n="overview.acBessGuard">交流储能裕度</text>
+                          <text class="ef-wing-badge mono" id="efAcBessMode" x="1332" y="358" text-anchor="end">--</text>
+                          <text class="ef-wing-val mono" id="efAcBessSocBig" x="1148" y="383">--%</text>
+                          <text class="ef-wing-sub mono" id="efAcBessPwr" x="1332" y="383" text-anchor="end">-- kW</text>
+                          <rect class="ef-bar-track" x="1148" y="396" width="184" height="7" rx="3.5" />
+                          <rect id="efAcSocSafe" x="1185" y="396" width="128" height="7" fill="var(--ok-soft)" />
+                          <rect id="efAcSocFill" x="1148" y="396" width="0" height="7" rx="3.5" fill="var(--ok)" />
+                        </g>
                       </g>
                     </svg>
                   </div>
                   </section>
 
-                  <div class="splitter splitter-x" data-split-id="ov-center-x" data-axis="x" data-target="next" data-collapse="next" data-default="270" data-min="190" title="拖动调整宽度 · 双击复原 · 点击按钮折叠"></div>
+                  <div class="splitter splitter-x" data-split-id="ov-center-x" data-axis="x" data-target="next" data-collapse="next" data-default="300" data-min="220" title="拖动调整宽度 · 双击复原 · 点击按钮折叠"></div>
 
                   <section class="panel overview-env-panel split-pane">
                     <div class="panel-head">
                       <h2><svg class="head-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M12 2v20M4.93 4.93l14.14 14.14M2 12h20M4.93 19.07L19.07 4.93"/></svg><span data-i18n="overview.envTitle">环境与数据源</span></h2>
                       <span id="ovSampleTime" class="mono muted">--</span>
                     </div>
-                    <dl class="kv-list">
-                      <div><dt><span class="factor-cell"><svg class="factor-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2"/></svg><span data-i18n="env.windSpeed">实时风速</span></span></dt><dd id="ovWindSpeed" class="mono">-- m/s</dd></div>
-                      <div><dt><span class="factor-cell"><svg class="factor-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2"/></svg><span data-i18n="env.solar">太阳辐照度</span></span></dt><dd id="ovSolarIrr" class="mono">-- W/m²</dd></div>
-                      <div><dt><span class="factor-cell"><svg class="factor-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg><span data-i18n="env.temp">环境温度</span></span></dt><dd id="ovAirTemp" class="mono">-- °C</dd></div>
-                      <div><dt><span class="factor-cell"><svg class="factor-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/></svg><span data-i18n="env.modelDb">模型源</span></span></dt><dd id="ovModelDb" class="mono ellipsis">devices.db</dd></div>
-                      <div><dt><span class="factor-cell"><svg class="factor-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M2 12h4l2.5-5 4 10 2.5-5H22"/></svg><span data-i18n="env.scadaDb">实时源</span></span></dt><dd id="ovScadaDb" class="mono ellipsis">scdfe_d.db</dd></div>
-                      <div><dt><span class="factor-cell"><svg class="factor-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9h10M7 14h6"/></svg><span data-i18n="env.agcDb">AGC 存储</span></span></dt><dd id="ovAgcDb" class="mono ellipsis">agc.db</dd></div>
-                      <div><dt><span class="factor-cell"><svg class="factor-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg><span data-i18n="env.scadaCmd">四遥通道</span></span></dt><dd id="ovScadaCmd" class="mono">--</dd></div>
-                    </dl>
+                    <div class="ov-side-body">
+                      <!-- 1. 极地气象与源荷耦合 -->
+                      <div class="ov-side-section">
+                        <div class="ov-polar-strip">
+                          <div class="inline-btn-group">
+                            <span id="ovPolarWindBadge" class="badge badge-info">--</span>
+                            <span id="ovPolarLightBadge" class="badge badge-neutral">--</span>
+                          </div>
+                          <span id="ovWindChillVal" class="mono muted">❄ --°C</span>
+                        </div>
+                        <div class="ov-meteo-grid">
+                          <div class="ov-meteo-cell"><span data-i18n="env.windSpeed">风速</span><strong id="ovWindSpeed" class="mono">-- m/s</strong></div>
+                          <div class="ov-meteo-cell"><span data-i18n="env.solar">辐照度</span><strong id="ovSolarIrr" class="mono">-- W/m²</strong></div>
+                          <div class="ov-meteo-cell"><span data-i18n="env.temp">气温</span><strong id="ovAirTemp" class="mono">-- °C</strong></div>
+                          <div class="ov-meteo-cell"><span data-i18n="wb.cplWind">风电可发</span><strong id="ovWindCapPct" class="mono">--%</strong></div>
+                          <div class="ov-meteo-cell"><span data-i18n="wb.cplPv">光伏可发</span><strong id="ovPvCapPct" class="mono">--%</strong></div>
+                          <div class="ov-meteo-cell"><span data-i18n="wb.cplBess">低温倍率</span><strong id="ovBessColdPct" class="mono">--%</strong></div>
+                        </div>
+                      </div>
+
+                      <!-- 2. 四维安全裕度与孤岛求解状态 -->
+                      <div class="ov-side-section">
+                        <div id="ovSideGuardList" class="ov-guard-stack"></div>
+                        <div class="ov-diag-strip mono">
+                          <span id="ovIslandDiagTag" class="muted">--</span>
+                          <span id="ovCtrlStateTag" class="muted">--</span>
+                        </div>
+                      </div>
+
+                      <!-- 3. 数据源与四遥通道底座 -->
+                      <div class="ov-side-section">
+                        <div class="ov-db-grid">
+                          <div class="ov-db-chip"><span data-i18n="env.modelDb">模型源</span><strong id="ovModelDb" class="mono">devices.db</strong></div>
+                          <div class="ov-db-chip"><span data-i18n="env.scadaDb">实时源</span><strong id="ovScadaDb" class="mono">scdfe_d.db</strong></div>
+                          <div class="ov-db-chip"><span data-i18n="env.agcDb">AGC 存储</span><strong id="ovAgcDb" class="mono">agc.db</strong></div>
+                          <div class="ov-db-chip"><span data-i18n="env.scadaCmd">四遥通道</span><strong id="ovScadaCmd" class="mono">--</strong></div>
+                        </div>
+                      </div>
+                    </div>
                   </section>
                 </div>
 
-                <div class="splitter splitter-y" data-split-id="ov-main-y" data-axis="y" data-target="next" data-collapse="next" data-default="210" data-min="120" title="拖动调整高度 · 双击复原 · 点击按钮折叠"></div>
+                <div class="splitter splitter-y" data-split-id="ov-main-y" data-axis="y" data-target="next" data-collapse="next" data-default="218" data-min="135" title="拖动调整高度 · 双击复原 · 点击按钮折叠"></div>
 
-                <section class="panel overview-bottom-panel split-pane">
-                  <div class="panel-head">
-                    <div class="tab-bar inline-tabs" id="ovBottomTabs" role="tablist">
-                      <button type="button" class="is-active" data-ov-tab="summary">
-                        <span data-i18n="overview.decisionSummary">最新控制决策摘要</span>
-                        <small id="ovDecisionCycle" class="tab-count mono">#0</small>
-                      </button>
-                      <button type="button" data-ov-tab="commands">
-                        <span data-i18n="overview.activeCmds">本周期变动指令</span>
-                        <small id="ovChangedCount" class="tab-count mono">0</small>
-                      </button>
+                <div class="ov-bottom-row split-x split-pane">
+                  <section class="panel overview-bottom-panel split-pane" style="flex: 1 1 0;">
+                    <div class="panel-head">
+                      <div class="tab-bar inline-tabs" id="ovBottomTabs" role="tablist">
+                        <button type="button" class="is-active" data-ov-tab="summary">
+                          <span data-i18n="overview.decisionSummary">最新控制决策摘要</span>
+                          <small id="ovDecisionCycle" class="tab-count mono">#0</small>
+                        </button>
+                        <button type="button" data-ov-tab="commands">
+                          <span data-i18n="overview.activeCmds">本周期变动指令</span>
+                          <small id="ovChangedCount" class="tab-count mono">0</small>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                  <div id="ovPaneSummary" class="ov-tab-pane">
-                    <div id="ovDecisionList" class="decision-summary-list"></div>
-                  </div>
-                  <div id="ovPaneCommands" class="ov-tab-pane" hidden>
-                    <div id="ovChangedTable" class="table-scroll compact-table"></div>
-                  </div>
-                </section>
+                    <div id="ovPaneSummary" class="ov-tab-pane">
+                      <div id="ovDecisionList" class="decision-summary-list"></div>
+                    </div>
+                    <div id="ovPaneCommands" class="ov-tab-pane" hidden>
+                      <div id="ovChangedTable" class="table-scroll compact-table"></div>
+                    </div>
+                  </section>
+
+                  <div class="splitter splitter-x" data-split-id="ov-bottom-x" data-axis="x" data-target="next" data-collapse="next" data-default="44%" data-min="260" title="拖动调整宽度 · 双击复原 · 点击按钮折叠"></div>
+
+                  <section class="panel ov-trend-panel split-pane">
+                    <div class="panel-head">
+                      <h2><svg class="head-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M3 3v18h18"/><path d="m6 15 4-4 3 3 6-7"/></svg><span data-i18n="overview.miniTrendTitle">源荷储实时协同趋势</span></h2>
+                      <div class="chart-toolbar">
+                        <div id="ovMiniTrendLegend" class="wb-trend-legend"></div>
+                        <select id="ovMiniTrendWin" class="compact-select compact-select-xs">
+                          <option value="15">15 min</option>
+                          <option value="60" selected>1 h</option>
+                          <option value="360">6 h</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="chart-stage" style="padding: 4px 8px 6px;">
+                      <div class="chart-canvas-wrap">
+                        <canvas id="ovMiniTrendCanvas" class="chart-canvas"></canvas>
+                      </div>
+                    </div>
+                  </section>
+                </div>
               </div>
             </div>
           </section>
@@ -1964,13 +2130,13 @@
 
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-    <script defer src="/js/00-i18n.js?v=20261128-fix35"></script>
-    <script defer src="/js/01-core.js?v=20261128-fix35"></script>
-    <script defer src="/js/02-overview-diagram.js?v=20261128-fix35"></script>
-    <script defer src="/js/03-agc-control.js?v=20261128-fix35"></script>
-    <script defer src="/js/04-monitor-pages.js?v=20261128-fix35"></script>
-    <script defer src="/js/06-device-config.js?v=20261128-fix35"></script>
-    <script defer src="/js/07-wallboard.js?v=20261128-fix35"></script>
-    <script defer src="/js/05-bootstrap.js?v=20261128-fix35"></script>
+    <script defer src="/js/00-i18n.js?v=20261129-fix36"></script>
+    <script defer src="/js/01-core.js?v=20261129-fix36"></script>
+    <script defer src="/js/02-overview-diagram.js?v=20261129-fix36"></script>
+    <script defer src="/js/03-agc-control.js?v=20261129-fix36"></script>
+    <script defer src="/js/04-monitor-pages.js?v=20261129-fix36"></script>
+    <script defer src="/js/06-device-config.js?v=20261129-fix36"></script>
+    <script defer src="/js/07-wallboard.js?v=20261129-fix36"></script>
+    <script defer src="/js/05-bootstrap.js?v=20261129-fix36"></script>
   </body>
 </html>

@@ -4241,6 +4241,212 @@ html[data-wallboard-immersive="true"] .panel-head h2 {
   font-size: 14.5px;
 }
 
+/* ==================== 9. 主页全景宽幅分舱、右侧三段式安全监测舱与底部双栏微趋势 ==================== */
+.ef-node-card {
+  fill: var(--bg-subtle);
+  stroke: color-mix(in srgb, var(--border-color) 92%, var(--accent) 16%);
+  stroke-width: 1.1;
+  transition: stroke 180ms ease, filter 180ms ease, fill 180ms ease;
+}
+
+.ef-node.is-clickable:hover .ef-node-card,
+.ef-wing-card.is-clickable:hover .ef-wing-bg {
+  stroke: var(--accent);
+  filter: drop-shadow(0 4px 12px var(--accent-soft));
+}
+
+.ef-wing-card.is-clickable {
+  cursor: pointer;
+}
+
+.ef-wing-bg {
+  fill: color-mix(in srgb, var(--bg-surface) 78%, var(--accent) 4%);
+  stroke: var(--border-color);
+  stroke-width: 1.05;
+  transition: stroke 180ms ease, filter 180ms ease;
+}
+
+.ef-wing-title {
+  fill: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ef-wing-badge {
+  fill: var(--accent);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.ef-wing-badge.is-ok { fill: var(--ok); }
+.ef-wing-badge.is-warn { fill: var(--warn); }
+.ef-wing-badge.is-danger { fill: var(--danger); }
+
+.ef-wing-val {
+  fill: var(--text-primary);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.ef-wing-sub {
+  fill: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.ef-bar-track {
+  fill: var(--bg-subtle);
+  stroke: var(--border-color);
+  stroke-width: 0.8;
+}
+
+.ef-hub-halo {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.1;
+  stroke-dasharray: 4 6;
+  opacity: 0.28;
+  transform-origin: 680px 114px;
+  animation: agcHaloSpin 34s linear infinite;
+}
+
+/* 主页右侧三段式环境、极地耦合与安全裕度监测舱 */
+.overview-env-panel {
+  min-height: 0;
+}
+
+.ov-side-body {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.ov-side-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ov-side-section + .ov-side-section {
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 68%, transparent);
+}
+
+.ov-polar-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ov-meteo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.ov-meteo-cell {
+  padding: 5px 7px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ov-meteo-cell > span {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ov-meteo-cell > strong {
+  font-size: 12.5px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ov-guard-stack {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px 10px;
+}
+
+.ov-diag-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid color-mix(in srgb, var(--border-color) 68%, transparent);
+  font-size: 11.5px;
+}
+
+.ov-db-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.ov-db-chip {
+  padding: 4px 7px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.ov-db-chip > span {
+  color: var(--text-secondary);
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ov-db-chip > strong {
+  color: var(--text-primary);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-db-chip.is-wide {
+  grid-column: 1 / -1;
+}
+
+/* 主页底部左右双栏（决策明细 + 实时微趋势曲线） */
+.ov-bottom-row {
+  min-height: 0;
+  min-width: 0;
+}
+
+.ov-trend-panel {
+  min-height: 0;
+  min-width: 0;
+}
+
 
 
 

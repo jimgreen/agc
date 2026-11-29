@@ -86,7 +86,10 @@ function applyLangChoice(lang) {
     renderWallboardPage();
     renderWallboardTrendChart();
   } else if (AGCState.page === "agc-control") renderAgcControlPage();
-  else if (AGCState.page === "overview") renderOverviewPage();
+  else if (AGCState.page === "overview") {
+    renderOverviewPage();
+    renderOverviewMiniTrendChart();
+  }
   else if (AGCState.page === "model") renderModelPage();
   else if (AGCState.page === "measurements") renderMeasurementsPage();
   else if (AGCState.page === "commands") renderCommandsPage();
@@ -255,6 +258,7 @@ async function switchPage(pageName) {
       await refreshWallboardExtraData();
     } else if (pageName === "overview") {
       renderOverviewPage();
+      await refreshOverviewTrendData();
     } else if (pageName === "agc-control") {
       await refreshAgcControlData();
       if (AGCState.detailTab === "trend") await refreshAgcTrendData();
@@ -286,6 +290,8 @@ function redrawActiveCharts() {
   if (AGCState.page === "wallboard") {
     renderWallboardPage();
     renderWallboardTrendChart();
+  } else if (AGCState.page === "overview") {
+    renderOverviewMiniTrendChart();
   } else if (AGCState.page === "agc-control" && AGCState.detailTab === "trend") {
     renderAgcMetricsTable();
     renderAgcTrendChart();
@@ -449,7 +455,7 @@ function bindGlobalShellEvents() {
     try {
       const res = await apiPost("/api/agc/control", { action: "calculate_once" });
       AGCState.control = res.control;
-      await refreshSnapshot();
+      await Promise.all([refreshSnapshot(), refreshOverviewTrendData()]);
       showToast(`单次策略计算完成（周期 #${res.control.cycle}）`, "ok");
     } catch (err) {
       showToast(err.message, "danger");
@@ -575,6 +581,11 @@ async function pollingTick() {
     if (_wbExtraTickCounter === 0) {
       await refreshWallboardExtraData();
     }
+  } else if (AGCState.page === "overview") {
+    _wbExtraTickCounter = (_wbExtraTickCounter + 1) % 3;
+    if (_wbExtraTickCounter === 0) {
+      await refreshOverviewTrendData();
+    }
   } else if (AGCState.page === "agc-control") {
     await refreshAgcControlData();
     if (AGCState.detailTab === "trend" && !AGCState.trendEndMs) {
@@ -605,10 +616,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     syncWallboardShellControls();
   }
 
-  await Promise.all([refreshSnapshot(true), refreshAgcControlData(), refreshWallboardExtraData()]);
+  await Promise.all([refreshSnapshot(true), refreshAgcControlData(), refreshWallboardExtraData(), refreshOverviewTrendData()]);
   renderWallboardPage();
   renderWallboardTrendChart();
   renderOverviewPage();
+  renderOverviewMiniTrendChart();
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
