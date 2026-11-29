@@ -569,7 +569,26 @@ function renderAgcStrategyTable(forceRebuild = false) {
 
   document.getElementById("agcStrategySummary").textContent = `${filtered.length} / ${allRows.length}`;
   if (!filtered.length) {
-    wrap.innerHTML = `<table class="data-table"><tbody><tr><td class="empty-cell">—</td></tr></tbody></table>`;
+    if (!allRows.length) {
+      renderEmptyTable(wrap, {
+        text: t("empty.noStrategy"),
+        actionLabel: `⚡ ${t("agc.calcOnce")}`,
+        onAction: () => document.getElementById("agcCalcOnceBtn")?.click()
+      });
+    } else {
+      renderEmptyTable(wrap, {
+        text: changedOnly && AGCState.strategyTab === "all" ? t("empty.noChanged") : t("empty.noMatch"),
+        actionLabel: t("empty.resetFilter"),
+        onAction: () => {
+          AGCState.strategyTab = "all";
+          const cs = document.getElementById("agcStrategyCatSelect");
+          if (cs) cs.value = "all";
+          const chk = document.getElementById("agcChangedOnlyCheck");
+          if (chk) chk.checked = false;
+          renderAgcStrategyTable(true);
+        }
+      });
+    }
     return;
   }
   const sortTh = (field, label) => {
@@ -756,18 +775,46 @@ function renderAgcTrendChart() {
   }
 
   const visibleSeries = activeSeries.filter((s) => !AGCState.hiddenSeries.has(s.key));
-  const emptyText = !activeSeries.length
-    ? "请在左侧统计指标表中勾选要展示的曲线"
-    : !visibleSeries.length
-      ? "当前已选曲线均已隐藏，点击曲线图标可恢复显示"
-      : "点击单次计算或启动自动控制后记录趋势曲线";
+  const totalPts = Number(AGCState.trendData?.total || 0);
+  let emptyText = t("empty.noTrend");
+  let emptyAction = null;
+  if (!activeSeries.length) {
+    emptyText = t("empty.noMatch");
+    emptyAction = {
+      label: t("action.default"),
+      onClick: () => document.getElementById("agcSeriesSelectDefault")?.click()
+    };
+  } else if (!visibleSeries.length) {
+    emptyText = t("empty.noMatch");
+    emptyAction = {
+      label: t("action.selectAll"),
+      onClick: () => {
+        AGCState.hiddenSeries.clear();
+        renderAgcMetricsTable();
+        renderAgcTrendChart();
+      }
+    };
+  } else if (!pts.length && totalPts > 0) {
+    emptyText = t("empty.outOfWindow");
+    emptyAction = {
+      label: t("agc.latestCycle"),
+      onClick: () => document.getElementById("agcTrendNowBtn")?.click()
+    };
+  } else if (!pts.length) {
+    emptyText = t("empty.noTrend");
+    emptyAction = {
+      label: `⚡ ${t("agc.calcOnce")}`,
+      onClick: () => document.getElementById("agcCalcOnceBtn")?.click()
+    };
+  }
 
   drawLineChart(canvas, {
     labels,
     series: visibleSeries,
     leftUnit: "kW",
     rightUnit: "%",
-    emptyText
+    emptyText,
+    emptyAction
   });
 }
 
@@ -777,7 +824,19 @@ function renderAgcControlLogTable(data) {
   if (!wrap) return;
   const items = data.items || [];
   if (!items.length) {
-    wrap.innerHTML = `<table class="data-table"><tbody><tr><td class="empty-cell">暂无控制决策日志</td></tr></tbody></table>`;
+    const kwEl = document.getElementById("agcLogKeyword");
+    const lvEl = document.getElementById("agcLogLevel");
+    const hasFilter = Boolean((kwEl && kwEl.value.trim()) || (lvEl && lvEl.value !== "all"));
+    renderEmptyTable(wrap, {
+      text: hasFilter ? t("empty.noMatch") : t("empty.noLogs"),
+      actionLabel: hasFilter ? t("empty.resetFilter") : "",
+      onAction: hasFilter ? () => {
+        if (kwEl) kwEl.value = "";
+        if (lvEl) lvEl.value = "all";
+        AGCState.controlLogPage = 1;
+        refreshAgcControlLogs();
+      } : null
+    });
   } else {
     wrap.innerHTML = `
       <table class="data-table">
@@ -857,31 +916,76 @@ function collectAgcParamsForm() {
   return out;
 }
 
+function _bindDeratingBodyEvents(body, tbodyId) {
+  const updateDelState = () => {
+    const trs = body.querySelectorAll("tr");
+    const disableDel = trs.length <= 2;
+    trs.forEach((tr) => {
+      const btn = tr.querySelector("[data-del-derate]");
+      if (btn) btn.disabled = disableDel;
+    });
+  };
+  body.querySelectorAll("input[type='number']").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      const raw = inp.value.trim();
+      const v = Number(raw);
+      const bad = raw === "" || !Number.isFinite(v) || v < 0 || v > 100;
+      inp.closest("td")?.classList.toggle("is-invalid", bad);
+    });
+  });
+  body.querySelectorAll("[data-del-derate]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (body.querySelectorAll("tr").length <= 2) return;
+      btn.closest("tr")?.remove();
+      updateDelState();
+    });
+  });
+  updateDelState();
+}
+
 function renderDeratingRows(tbodyId, curve) {
   const body = document.getElementById(tbodyId);
   if (!body) return;
-  body.innerHTML = (curve || []).map((pt, idx) => {
+  const pts = Array.isArray(curve) && curve.length ? curve : [{ soc: 0, power_ratio: 1 }, { soc: 1, power_ratio: 1 }];
+  body.innerHTML = pts.map((pt, idx) => {
     const soc = Number(pt.soc ?? pt[0]) * 100;
     const ratio = Number(pt.power_ratio ?? pt[1]) * 100;
     return `
       <tr>
         <td class="cell-edit num"><input type="number" class="grid-control num" data-derate-soc="${idx}" min="0" max="100" step="any" value="${Number(soc.toFixed(1))}" /></td>
         <td class="cell-edit num"><input type="number" class="grid-control num" data-derate-ratio="${idx}" min="0" max="100" step="any" value="${Number(ratio.toFixed(1))}" /></td>
+        <td class="cell-row-del"><button type="button" class="row-del-btn" data-del-derate="1" title="${escapeHtml(t("action.clear"))}">×</button></td>
       </tr>`;
   }).join("");
+  _bindDeratingBodyEvents(body, tbodyId);
 }
 
 function collectDeratingRows(tbodyId) {
   const body = document.getElementById(tbodyId);
   if (!body) return [];
   const rows = [];
+  let hasInvalid = false;
   body.querySelectorAll("tr").forEach((tr) => {
-    const soc = Number(tr.querySelector("[data-derate-soc]")?.value) / 100;
-    const ratio = Number(tr.querySelector("[data-derate-ratio]")?.value) / 100;
-    if (Number.isFinite(soc) && Number.isFinite(ratio)) {
-      rows.push({ soc, power_ratio: ratio });
+    const sInp = tr.querySelector("[data-derate-soc]");
+    const rInp = tr.querySelector("[data-derate-ratio]");
+    const sRaw = sInp ? sInp.value.trim() : "";
+    const rRaw = rInp ? rInp.value.trim() : "";
+    const socPct = Number(sRaw);
+    const ratioPct = Number(rRaw);
+    const badS = sRaw === "" || !Number.isFinite(socPct) || socPct < 0 || socPct > 100;
+    const badR = rRaw === "" || !Number.isFinite(ratioPct) || ratioPct < 0 || ratioPct > 100;
+    sInp?.closest("td")?.classList.toggle("is-invalid", badS);
+    rInp?.closest("td")?.classList.toggle("is-invalid", badR);
+    if (badS || badR) {
+      hasInvalid = true;
+      return;
     }
+    rows.push({ soc: socPct / 100, power_ratio: ratioPct / 100 });
   });
+  if (hasInvalid || rows.length < 2) {
+    throw new Error(t("devcfg.errInvalid"));
+  }
+  rows.sort((a, b) => a.soc - b.soc);
   return rows;
 }
 
@@ -1146,6 +1250,39 @@ function bindAgcControlEvents() {
   // 储能降额曲线弹窗
   document.getElementById("openDeratingQuickBtn")?.addEventListener("click", openDeratingDialog);
   document.getElementById("openDeratingFromParamsBtn")?.addEventListener("click", openDeratingDialog);
+  document.querySelectorAll("[data-add-derate]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tbodyId = btn.dataset.addDerate;
+      const body = document.getElementById(tbodyId);
+      if (!body) return;
+      const existing = [];
+      body.querySelectorAll("tr").forEach((tr) => {
+        const s = Number(tr.querySelector("[data-derate-soc]")?.value ?? 50);
+        const r = Number(tr.querySelector("[data-derate-ratio]")?.value ?? 100);
+        if (Number.isFinite(s) && Number.isFinite(r)) existing.push({ soc: s / 100, power_ratio: r / 100 });
+      });
+      existing.sort((a, b) => a.soc - b.soc);
+      let nextSoc = 0.5;
+      let nextRatio = 0.8;
+      if (existing.length >= 2) {
+        // 自动在跨度最大的相邻折点中间插入新折点
+        let maxGap = -1;
+        let insertIdx = existing.length - 1;
+        for (let i = 0; i < existing.length - 1; i++) {
+          const gap = existing[i + 1].soc - existing[i].soc;
+          if (gap > maxGap) {
+            maxGap = gap;
+            insertIdx = i;
+          }
+        }
+        nextSoc = (existing[insertIdx].soc + existing[insertIdx + 1].soc) / 2;
+        nextRatio = (existing[insertIdx].power_ratio + existing[insertIdx + 1].power_ratio) / 2;
+      }
+      existing.push({ soc: Math.max(0, Math.min(1, nextSoc)), power_ratio: Math.max(0, Math.min(1, nextRatio)) });
+      existing.sort((a, b) => a.soc - b.soc);
+      renderDeratingRows(tbodyId, existing);
+    });
+  });
 
   document.getElementById("saveDeratingBtn")?.addEventListener("click", async () => {
     try {

@@ -242,7 +242,10 @@ function renderOverviewPage() {
   const decWrap = document.getElementById("ovDecisionList");
   const lines = (latest && latest.decision_detail) || [];
   if (!lines.length) {
-    decWrap.innerHTML = `<div class="muted" style="padding:12px;">点击“单次计算”或启动自动控制以生成首轮策略</div>`;
+    decWrap.innerHTML = `<div style="padding:12px;display:flex;justify-content:center;"><span class="empty-inline"><span class="empty-dot"></span><span>${escapeHtml(t("empty.noStrategy"))}</span><button type="button" class="btn btn-xs btn-empty-act" data-ov-dec-calc="1">⚡ ${escapeHtml(t("agc.calcOnce"))}</button></span></div>`;
+    decWrap.querySelector("[data-ov-dec-calc]")?.addEventListener("click", () => {
+      document.getElementById("ovQuickCalcBtn")?.click();
+    });
   } else {
     decWrap.innerHTML = lines.map((l) => `<div class="decision-line">${escapeHtml(l)}</div>`).join("");
   }
@@ -251,7 +254,15 @@ function renderOverviewPage() {
   document.getElementById("ovChangedCount").textContent = String(changedRows.length);
   const tblWrap = document.getElementById("ovChangedTable");
   if (!changedRows.length) {
-    tblWrap.innerHTML = `<table class="data-table"><tbody><tr><td class="empty-cell">当前周期无变动指令</td></tr></tbody></table>`;
+    if (!latest) {
+      renderEmptyTable(tblWrap, {
+        text: t("empty.noStrategy"),
+        actionLabel: `⚡ ${t("agc.calcOnce")}`,
+        onAction: () => document.getElementById("ovQuickCalcBtn")?.click()
+      });
+    } else {
+      renderEmptyTable(tblWrap, { text: t("empty.noChanged") });
+    }
   } else {
     tblWrap.innerHTML = `
       <table class="data-table">

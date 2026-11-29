@@ -55,7 +55,17 @@ async function renderModelPage() {
 
   const wrap = document.getElementById("modelParamTable");
   if (!rows.length) {
-    wrap.innerHTML = `<table class="data-table"><tbody><tr><td class="empty-cell">暂无设备模型数据</td></tr></tbody></table>`;
+    const treeInp = document.getElementById("modelTreeFilter");
+    const hasFilter = AGCState.modelFilterBlock !== "ALL" || Boolean(treeInp && treeInp.value.trim());
+    renderEmptyTable(wrap, {
+      text: t("empty.noMatch"),
+      actionLabel: hasFilter ? t("empty.resetFilter") : "",
+      onAction: hasFilter ? () => {
+        AGCState.modelFilterBlock = "ALL";
+        if (treeInp) treeInp.value = "";
+        renderModelPage();
+      } : null
+    });
     return;
   }
   wrap.innerHTML = `
@@ -132,7 +142,23 @@ function renderMeasurementsPage() {
 
   const wrap = document.getElementById("measTableWrap");
   if (!filtered.length) {
-    wrap.innerHTML = `<table class="data-table"><tbody><tr><td class="empty-cell">—</td></tr></tbody></table>`;
+    const hasFilter = AGCState.measFilterBlock !== "ALL" || typeVal !== "all" || Boolean(abnormalOnly) || Boolean(kw) || Boolean(treeFilter.trim());
+    const onlyAbnEmpty = Boolean(abnormalOnly) && !kw && typeVal === "all" && AGCState.measFilterBlock === "ALL" && scada.length > 0;
+    renderEmptyTable(wrap, {
+      text: onlyAbnEmpty ? t("empty.noAlerts") : t("empty.noMatch"),
+      actionLabel: hasFilter ? t("empty.resetFilter") : "",
+      onAction: hasFilter ? () => {
+        AGCState.measFilterBlock = "ALL";
+        const tf = document.getElementById("measTreeFilter");
+        if (tf) tf.value = "";
+        const kwInp = document.getElementById("measKeyword");
+        if (kwInp) kwInp.value = "";
+        if (typeSel) typeSel.value = "all";
+        const abChk = document.getElementById("measAbnormalOnly");
+        if (abChk) abChk.checked = false;
+        renderMeasurementsPage();
+      } : null
+    });
     return;
   }
 
@@ -221,6 +247,9 @@ async function refreshMeasurementTrace() {
   });
   const data = await apiGet(`/api/measurements/trace?${qs.toString()}`);
   const pts = data.points || [];
+  const snapVal = sel.meas_type === "SOC"
+    ? fmtPct(sel.value)
+    : `${fmtNum(sel.value, 2)} ${sel.unit || ""}`.trim();
   drawLineChart(canvas, {
     labels: pts.map((p) => p.label || ""),
     series: [{
@@ -229,36 +258,124 @@ async function refreshMeasurementTrace() {
       unit: sel.meas_type === "SOC" ? "%" : (sel.unit || "")
     }],
     leftUnit: sel.meas_type === "SOC" ? "%" : (sel.unit || ""),
-    emptyText: "等待更多采样点..."
+    emptyText: `${t("empty.noMeasRoll")} · ${sel.meas_type} = ${snapVal}`
   });
 }
 
 // ==================== 6. 控制指令（YT / YK & 人工操作） ====================
 let currentManualTarget = null;
+let allManualCmdDefsCache = null;
 
-function openManualCmdModal(devType, devName, setType, kind) {
-  currentManualTarget = { devType, devName, setType, kind };
+async function _ensureAllCommandDefs() {
+  if (allManualCmdDefsCache && (allManualCmdDefsCache.yt.length || allManualCmdDefsCache.yk.length)) {
+    return allManualCmdDefsCache;
+  }
+  const full = await apiGet("/api/commands?only_active=0&origin=all");
+  allManualCmdDefsCache = { yt: full.yt || [], yk: full.yk || [] };
+  return allManualCmdDefsCache;
+}
+
+function _applyManualTargetMeta(targetObj) {
+  currentManualTarget = targetObj;
+  const { devType, devName, setType, kind, min, max, unit } = targetObj;
   const isYk = kind === "yk" || setType === "run_stat" || setType === "closed_status";
   document.getElementById("manualCmdTitle").textContent = isYk ? `${t("cmd.yk")} · ${t("cmd.manualOp")}` : `${t("cmd.yt")} · ${t("cmd.manualOp")}`;
   document.getElementById("mcDevice").textContent = `${devName} (${devType})`;
   document.getElementById("mcSetType").textContent = setType;
 
-  // 查找当前量测值
   const scada = (AGCState.snapshot?.measurements?.scada) || [];
   const found = scada.find((m) => m.dev_type === devType && m.dev_name === devName && (
     isYk ? ["RUN_STAT", "CLOSED_STATUS"].includes(m.meas_type) : ["P_GEN", "P_LOAD", "P_AC", "P_DC"].includes(m.meas_type)
   ));
-  const curVal = found ? Number(found.value) : 0;
+  const curVal = found ? Number(found.value) : (targetObj.measured_value !== null && targetObj.measured_value !== undefined ? Number(targetObj.measured_value) : 0);
   currentManualTarget.currentValue = curVal;
-  document.getElementById("mcCurrent").textContent = found ? fmtNum(curVal, 2) : "--";
+  const unitSuffix = !isYk && unit ? ` ${unit}` : "";
+  document.getElementById("mcCurrent").textContent = (found || targetObj.measured_value != null) ? `${fmtNum(curVal, isYk ? 0 : 2)}${unitSuffix}` : "--";
+
+  const rangeRow = document.getElementById("mcRangeRow");
+  const rangeTxt = document.getElementById("mcRangeText");
+  const ytInp = document.getElementById("mcYtInput");
+  if (!isYk && rangeRow && rangeTxt) {
+    const hasLo = min !== null && min !== undefined && Number.isFinite(Number(min));
+    const hasHi = max !== null && max !== undefined && Number.isFinite(Number(max));
+    if (hasLo || hasHi) {
+      rangeRow.hidden = false;
+      const loStr = hasLo ? fmtNum(min, 1) : "-∞";
+      const hiStr = hasHi ? fmtNum(max, 1) : "+∞";
+      rangeTxt.textContent = `[${loStr} ~ ${hiStr}]${unitSuffix || " kW"}`;
+      if (ytInp) {
+        ytInp.placeholder = `${loStr} ~ ${hiStr}`;
+      }
+    } else {
+      rangeRow.hidden = true;
+      if (ytInp) ytInp.placeholder = "";
+    }
+  } else if (rangeRow) {
+    rangeRow.hidden = true;
+  }
 
   document.getElementById("mcYtBox").hidden = isYk;
   document.getElementById("mcYkBox").hidden = !isYk;
   if (isYk) {
     document.getElementById("mcYkSelect").value = curVal ? "0" : "1";
-  } else {
-    document.getElementById("mcYtInput").value = fmtNum(curVal, 2, "0");
+  } else if (ytInp) {
+    ytInp.classList.remove("is-invalid");
+    ytInp.value = fmtNum(curVal, 2, "0");
   }
+}
+
+async function openManualCmdModal(devType, devName, setType, kind) {
+  const defs = await _ensureAllCommandDefs();
+  const targetKind = kind || (setType === "run_stat" || setType === "closed_status" ? "yk" : (AGCState.cmdKind || "yt"));
+  const pool = targetKind === "yk" ? defs.yk : defs.yt;
+  const pickerBox = document.getElementById("mcPickerBox");
+  const pickerSel = document.getElementById("mcTargetSelect");
+
+  let matched = pool.find((r) => r.dev_type === devType && r.dev_name === devName && r.set_type === setType);
+  if (!matched && devType && devName && setType) {
+    matched = { dev_type: devType, dev_name: devName, set_type: setType, kind: targetKind, min: null, max: null, unit: "kW" };
+  }
+  if (!matched && pool.length) {
+    matched = (AGCState.selectedCmd && pool.find((r) => r.dev_type === AGCState.selectedCmd.dev_type && r.dev_name === AGCState.selectedCmd.dev_name && r.set_type === AGCState.selectedCmd.set_type)) || pool[0];
+  }
+  if (!matched) return;
+
+  if (pickerBox && pickerSel && pool.length > 0) {
+    pickerBox.hidden = false;
+    pickerSel.innerHTML = pool.map((r, i) => {
+      const k = `${r.dev_type}::${r.dev_name}::${r.set_type}`;
+      const selAttr = r.dev_type === matched.dev_type && r.dev_name === matched.dev_name && r.set_type === matched.set_type ? "selected" : "";
+      return `<option value="${i}" data-key="${escapeHtml(k)}" ${selAttr}>${escapeHtml(r.dev_name)} · ${escapeHtml(r.set_type)}</option>`;
+    }).join("");
+    pickerSel.onchange = () => {
+      const picked = pool[Number(pickerSel.value)];
+      if (picked) {
+        _applyManualTargetMeta({
+          devType: picked.dev_type,
+          devName: picked.dev_name,
+          setType: picked.set_type,
+          kind: picked.kind,
+          min: picked.min,
+          max: picked.max,
+          unit: picked.unit,
+          measured_value: picked.measured_value
+        });
+      }
+    };
+  } else if (pickerBox) {
+    pickerBox.hidden = true;
+  }
+
+  _applyManualTargetMeta({
+    devType: matched.dev_type,
+    devName: matched.dev_name,
+    setType: matched.set_type,
+    kind: matched.kind || targetKind,
+    min: matched.min,
+    max: matched.max,
+    unit: matched.unit,
+    measured_value: matched.measured_value
+  });
   document.getElementById("manualCmdDialog")?.showModal();
 }
 
@@ -297,7 +414,23 @@ function renderCommandsPage() {
 
   const wrap = document.getElementById("cmdTableWrap");
   if (!filtered.length) {
-    wrap.innerHTML = `<table class="data-table"><tbody><tr><td class="empty-cell">—</td></tr></tbody></table>`;
+    const originSel = document.getElementById("cmdOriginFilter");
+    const activeChk = document.getElementById("cmdActiveOnly");
+    const hasFilter = AGCState.cmdFilterBlock !== "ALL" || Boolean(kw) || Boolean(treeFilter.trim()) || (originSel && originSel.value !== "all") || (activeChk && activeChk.checked);
+    renderEmptyTable(wrap, {
+      text: t("empty.noMatch"),
+      actionLabel: hasFilter ? t("empty.resetFilter") : t("cmd.manualOp"),
+      onAction: hasFilter ? () => {
+        AGCState.cmdFilterBlock = "ALL";
+        const tf = document.getElementById("cmdTreeFilter");
+        if (tf) tf.value = "";
+        const kwInp = document.getElementById("cmdKeyword");
+        if (kwInp) kwInp.value = "";
+        if (originSel) originSel.value = "all";
+        if (activeChk) activeChk.checked = false;
+        refreshCommandsPage();
+      } : () => openManualCmdModal()
+    });
     return;
   }
 
@@ -389,7 +522,11 @@ async function refreshCommandTrace() {
       { label: "实时值", values: pts.map((p) => p.measured_value), unit: sel.unit || "", dashed: true }
     ],
     leftUnit: sel.unit || "",
-    emptyText: "暂无该指令历史跟踪记录"
+    emptyText: t("empty.noCmdTrace"),
+    emptyAction: {
+      label: t("cmd.manualOp"),
+      onClick: () => openManualCmdModal(sel.dev_type, sel.dev_name, sel.set_type, sel.kind)
+    }
   });
 }
 
@@ -475,14 +612,38 @@ function renderCurvesPage() {
 
     if (statsBadge) {
       const st = td && td.stats;
-      if (st && st.valid_error_count > 0) {
+      statsBadge.onclick = null;
+      statsBadge.style.cursor = "";
+      if (td && td.control_state === "track" && !td.has_curve && curveSelectedDevice) {
         statsBadge.hidden = false;
+        statsBadge.className = "badge badge-warn mono";
+        statsBadge.style.cursor = "pointer";
+        statsBadge.textContent = `⚠ ${t("empty.noPresetCurve")} · ${t("action.configCurve")}`;
+        statsBadge.onclick = () => {
+          if (typeof openDeviceConfigForTarget === "function") {
+            openDeviceConfigForTarget(curveSelectedDevice.dev_type, curveSelectedDevice.dev_name, curveSelectedDevice.set_type || "p_set");
+          }
+        };
+      } else if (st && st.valid_error_count > 0) {
+        statsBadge.hidden = false;
+        statsBadge.className = "badge badge-info mono";
         const refTxt = st.reference_mode === "preset_curve" ? "对标预设" : "对标目标";
         statsBadge.textContent = `${refTxt} · RMSE ${fmtNum(st.rmse_kw, 2)} · MAE ${fmtNum(st.mae_kw, 2)} · Max ${fmtNum(st.max_error_kw, 2)} kW`;
       } else {
         statsBadge.hidden = true;
       }
     }
+
+    const triggerDeviceAuditCalc = async () => {
+      try {
+        const res = await apiPost("/api/agc/control", { action: "calculate_once" });
+        AGCState.control = res.control;
+        await Promise.all([refreshCurvesPage(), refreshSnapshot()]);
+        showToast(`单次计算完成（周期 #${res.control.cycle}）`, "ok");
+      } catch (err) {
+        showToast(err.message, "danger");
+      }
+    };
 
     const series = [
       { label: "实测出力", values: pts.map((p) => p.current_kw), unit: "kW" },
@@ -495,12 +656,23 @@ function renderCurvesPage() {
       labels: pts.map((p) => p.time_label || (p.recorded_at || "").slice(11, 19)),
       series,
       leftUnit: "kW",
-      emptyText: "暂无该设备历史控制策略采样"
+      emptyText: t("empty.noTrend"),
+      emptyAction: {
+        label: `⚡ ${t("agc.calcOnce")}`,
+        onClick: triggerDeviceAuditCalc
+      }
     });
 
     const wrap = document.getElementById("curveDataTableWrap");
     if (!pts.length) {
-      wrap.innerHTML = `<table class="data-table"><tbody><tr><td class="empty-cell">—</td></tr></tbody></table>`;
+      const needCurveCfg = Boolean(td && !td.has_curve && curveSelectedDevice);
+      renderEmptyTable(wrap, {
+        text: needCurveCfg ? t("empty.noPresetCurve") : t("empty.noTrend"),
+        actionLabel: needCurveCfg ? t("action.configCurve") : `⚡ ${t("agc.calcOnce")}`,
+        onAction: needCurveCfg
+          ? () => openDeviceConfigForTarget(curveSelectedDevice.dev_type, curveSelectedDevice.dev_name, curveSelectedDevice.set_type || "p_set")
+          : triggerDeviceAuditCalc
+      });
     } else {
       const recent = [...pts].reverse().slice(0, 200);
       wrap.innerHTML = `
@@ -567,16 +739,40 @@ function renderCurvesPage() {
     if (v === null || v === undefined) return null;
     return meta.isRatio && Number(v) <= 1.5 ? Number(v) * 100 : Number(v);
   });
+  const totalSysPts = Number(AGCState.curveQueryData?.total || 0);
+  const isOutOfWin = !pts.length && totalSysPts > 0;
+  const sysEmptyText = isOutOfWin ? t("empty.outOfWindow") : t("empty.noTrend");
+  const sysEmptyAction = isOutOfWin
+    ? { label: t("agc.latestCycle"), onClick: () => document.getElementById("curveNowBtn")?.click() }
+    : {
+        label: `⚡ ${t("agc.calcOnce")}`,
+        onClick: async () => {
+          try {
+            const res = await apiPost("/api/agc/control", { action: "calculate_once" });
+            AGCState.control = res.control;
+            await Promise.all([refreshCurvesPage(), refreshSnapshot()]);
+            showToast(`单次计算完成（周期 #${res.control.cycle}）`, "ok");
+          } catch (err) {
+            showToast(err.message, "danger");
+          }
+        }
+      };
+
   drawLineChart(document.getElementById("curveQueryCanvas"), {
     labels: pts.map((p) => p.time_label || (p.recorded_at || "").slice(11, 19)),
     series: [{ label: meta.label, values, unit: meta.unit }],
     leftUnit: meta.unit,
-    emptyText: "暂无历史趋势曲线数据"
+    emptyText: sysEmptyText,
+    emptyAction: sysEmptyAction
   });
 
   const wrap = document.getElementById("curveDataTableWrap");
   if (!pts.length) {
-    wrap.innerHTML = `<table class="data-table"><tbody><tr><td class="empty-cell">暂无持久化曲线数据</td></tr></tbody></table>`;
+    renderEmptyTable(wrap, {
+      text: sysEmptyText,
+      actionLabel: sysEmptyAction.label,
+      onAction: sysEmptyAction.onClick
+    });
   } else {
     const recent = [...pts].reverse().slice(0, 200);
     wrap.innerHTML = `
@@ -662,7 +858,21 @@ async function refreshRuntimeLogsPage() {
   const items = data.items || [];
   runtimeLatestLogsCache = items;
   if (!items.length) {
-    wrap.innerHTML = `<table class="data-table"><tbody><tr><td class="empty-cell">暂无运行日志</td></tr></tbody></table>`;
+    const hasFilter = Boolean(kw.trim()) || logType !== "all" || onlyAlert === "1";
+    const alertEmpty = onlyAlert === "1" && !kw.trim() && logType === "all";
+    renderEmptyTable(wrap, {
+      text: alertEmpty ? t("empty.noAlerts") : (hasFilter ? t("empty.noMatch") : t("empty.noLogs")),
+      actionLabel: hasFilter ? t("empty.resetFilter") : "",
+      onAction: hasFilter ? () => {
+        const kwInp = document.getElementById("runtimeLogKeyword");
+        if (kwInp) kwInp.value = "";
+        if (typeSel) typeSel.value = "all";
+        const alChk = document.getElementById("runtimeLogAlertOnly");
+        if (alChk) alChk.checked = false;
+        AGCState.runtimeLogPage = 1;
+        refreshRuntimeLogsPage();
+      } : null
+    });
   } else {
     wrap.innerHTML = `
       <table class="data-table">
@@ -743,7 +953,32 @@ function bindMonitorPageEvents() {
   document.getElementById("cmdActiveOnly")?.addEventListener("change", refreshCommandsPage);
   document.getElementById("cmdTraceWindow")?.addEventListener("change", refreshCommandTrace);
 
-  // 人工遥控/遥调弹窗快捷与确认
+  document.getElementById("openManualCmdTopBtn")?.addEventListener("click", () => {
+    openManualCmdModal();
+  });
+
+  // 人工遥控/遥调弹窗快捷、实时量程校验与回车确认
+  const mcYtInp = document.getElementById("mcYtInput");
+  const validateManualInput = () => {
+    if (!mcYtInp || !currentManualTarget) return true;
+    const raw = mcYtInp.value.trim();
+    const v = Number(raw);
+    const lo = currentManualTarget.min;
+    const hi = currentManualTarget.max;
+    const outLo = lo !== null && lo !== undefined && Number.isFinite(Number(lo)) && v < Number(lo) - 1e-6;
+    const outHi = hi !== null && hi !== undefined && Number.isFinite(Number(hi)) && v > Number(hi) + 1e-6;
+    const bad = raw === "" || !Number.isFinite(v) || outLo || outHi;
+    mcYtInp.classList.toggle("is-invalid", bad);
+    return !bad;
+  };
+  mcYtInp?.addEventListener("input", validateManualInput);
+  mcYtInp?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      document.getElementById("mcConfirmBtn")?.click();
+    }
+  });
+
   document.querySelectorAll("[data-yt-quick]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const inp = document.getElementById("mcYtInput");
@@ -753,6 +988,7 @@ function bindMonitorPageEvents() {
       else if (q === "cur") inp.value = fmtNum(cur, 2, "0");
       else if (q === "minus10") inp.value = fmtNum(cur * 0.9, 2, "0");
       else if (q === "plus10") inp.value = fmtNum(cur * 1.1, 2, "0");
+      validateManualInput();
     });
   });
 
@@ -760,6 +996,10 @@ function bindMonitorPageEvents() {
     if (!currentManualTarget) return;
     const { devType, devName, setType, kind } = currentManualTarget;
     const isYk = kind === "yk" || setType === "run_stat" || setType === "closed_status";
+    if (!isYk && !validateManualInput()) {
+      showToast(t("devcfg.errInvalid"), "danger");
+      return;
+    }
     const val = isYk ? Number(document.getElementById("mcYkSelect").value) : Number(document.getElementById("mcYtInput").value);
     const ok = await confirmDanger({
       title: isYk ? "确认下发人工遥控 (YK)？" : "确认下发人工遥调 (YT)？",

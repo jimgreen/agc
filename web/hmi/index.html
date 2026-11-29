@@ -44,7 +44,7 @@
         }
       })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=20261128-fix34" />
+    <link rel="stylesheet" href="/styles.css?v=20261128-fix35" />
   </head>
   <body>
     <div class="app-shell">
@@ -1247,6 +1247,7 @@
                     <div class="panel-title-inline devcfg-curve-title-row">
                       <svg class="head-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M3 3v18h18"/><path d="M6 16c3-7 5-7 8-2s4 2 6-5"/></svg>
                       <h2 id="dcCurveTitle" data-i18n="devcfg.curveEditor">96 点预设曲线</h2>
+                      <span id="dcCurveSavedBadge" class="badge badge-neutral mono" hidden></span>
                       <span id="dcCurveMeta" class="mono muted">—</span>
                     </div>
                     <button id="dcSaveCurveBtn" type="button" class="btn btn-primary btn-xs" disabled data-i18n="devcfg.saveCurve">保存曲线</button>
@@ -1444,6 +1445,10 @@
                         <input id="cmdActiveOnly" type="checkbox" />
                         <span data-i18n="cmd.activeOnly">仅有效</span>
                       </label>
+                      <button id="openManualCmdTopBtn" type="button" class="btn btn-sm btn-primary">
+                        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>
+                        <span data-i18n="cmd.manualOp">人工操作</span>
+                      </button>
                     </div>
                   </div>
                   <div id="cmdTableWrap" class="table-scroll"></div>
@@ -1665,16 +1670,22 @@
         </div>
         <div class="modal-body derating-grid">
           <div>
-            <h3 data-i18n="derating.charge">充电功率上限 (SOC %)</h3>
+            <div class="derate-head-row">
+              <h3 data-i18n="derating.charge">充电功率上限 (SOC %)</h3>
+              <button type="button" class="btn btn-xs" data-add-derate="chargeDeratingBody" data-i18n="action.addPoint">+ 折点</button>
+            </div>
             <table class="data-table">
-              <thead><tr><th class="num">SOC (%)</th><th class="num" data-i18n="derating.ratio">功率上限 (%)</th></tr></thead>
+              <thead><tr><th class="num">SOC (%)</th><th class="num" data-i18n="derating.ratio">功率上限 (%)</th><th class="cell-row-del"></th></tr></thead>
               <tbody id="chargeDeratingBody"></tbody>
             </table>
           </div>
           <div>
-            <h3 data-i18n="derating.discharge">放电功率上限 (SOC %)</h3>
+            <div class="derate-head-row">
+              <h3 data-i18n="derating.discharge">放电功率上限 (SOC %)</h3>
+              <button type="button" class="btn btn-xs" data-add-derate="dischargeDeratingBody" data-i18n="action.addPoint">+ 折点</button>
+            </div>
             <table class="data-table">
-              <thead><tr><th class="num">SOC (%)</th><th class="num" data-i18n="derating.ratio">功率上限 (%)</th></tr></thead>
+              <thead><tr><th class="num">SOC (%)</th><th class="num" data-i18n="derating.ratio">功率上限 (%)</th><th class="cell-row-del"></th></tr></thead>
               <tbody id="dischargeDeratingBody"></tbody>
             </table>
           </div>
@@ -1714,10 +1725,17 @@
           <button type="button" class="icon-close" data-close-dialog="manualCmdDialog">×</button>
         </div>
         <div class="modal-body">
+          <div id="mcPickerBox" class="form-field" style="margin-bottom: 8px;" hidden>
+            <label>
+              <span data-i18n="cmd.selectPoint">目标测点</span>
+              <select id="mcTargetSelect"></select>
+            </label>
+          </div>
           <dl class="kv-list compact">
             <div><dt data-i18n="col.device">设备</dt><dd id="mcDevice" class="mono">--</dd></div>
             <div><dt data-i18n="col.point">测点</dt><dd id="mcSetType" class="mono">--</dd></div>
             <div><dt data-i18n="col.currentVal">当前值</dt><dd id="mcCurrent" class="mono">--</dd></div>
+            <div id="mcRangeRow" hidden><dt data-i18n="cmd.range">允许量程</dt><dd id="mcRangeText" class="mono">--</dd></div>
           </dl>
           <div id="mcYtBox" class="form-field">
             <label>
@@ -1946,13 +1964,13 @@
 
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-    <script defer src="/js/00-i18n.js?v=20261128-fix34"></script>
-    <script defer src="/js/01-core.js?v=20261128-fix34"></script>
-    <script defer src="/js/02-overview-diagram.js?v=20261128-fix34"></script>
-    <script defer src="/js/03-agc-control.js?v=20261128-fix34"></script>
-    <script defer src="/js/04-monitor-pages.js?v=20261128-fix34"></script>
-    <script defer src="/js/06-device-config.js?v=20261128-fix34"></script>
-    <script defer src="/js/07-wallboard.js?v=20261128-fix34"></script>
-    <script defer src="/js/05-bootstrap.js?v=20261128-fix34"></script>
+    <script defer src="/js/00-i18n.js?v=20261128-fix35"></script>
+    <script defer src="/js/01-core.js?v=20261128-fix35"></script>
+    <script defer src="/js/02-overview-diagram.js?v=20261128-fix35"></script>
+    <script defer src="/js/03-agc-control.js?v=20261128-fix35"></script>
+    <script defer src="/js/04-monitor-pages.js?v=20261128-fix35"></script>
+    <script defer src="/js/06-device-config.js?v=20261128-fix35"></script>
+    <script defer src="/js/07-wallboard.js?v=20261128-fix35"></script>
+    <script defer src="/js/05-bootstrap.js?v=20261128-fix35"></script>
   </body>
 </html>

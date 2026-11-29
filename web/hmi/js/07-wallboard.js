@@ -485,7 +485,10 @@ function renderWallboardResourcePool(rows) {
   }
 
   if (!rows.length) {
-    host.innerHTML = `<div class="muted" style="padding:12px 4px;">—</div>`;
+    host.innerHTML = `<div style="padding:12px 6px;display:flex;justify-content:center;"><span class="empty-inline"><span class="empty-dot"></span><span>${escapeHtml(t("empty.noStrategy"))}</span><button type="button" class="btn btn-xs btn-empty-act" data-wb-pool-calc="1">⚡ ${escapeHtml(t("agc.calcOnce"))}</button></span></div>`;
+    host.querySelector("[data-wb-pool-calc]")?.addEventListener("click", () => {
+      document.getElementById("wbQuickCalcBtn")?.click();
+    });
     return;
   }
 
@@ -727,7 +730,10 @@ function renderWallboardCommandRank(rows) {
   if (meta) meta.textContent = `${changedCnt} / ${rows.length}`;
 
   if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;">—</td></tr>`;
+    body.innerHTML = `<tr><td colspan="6" class="empty-cell"><span class="empty-inline"><span class="empty-dot"></span><span>${escapeHtml(t("empty.noStrategy"))}</span><button type="button" class="btn btn-xs btn-empty-act" data-wb-rank-calc="1">⚡ ${escapeHtml(t("agc.calcOnce"))}</button></span></td></tr>`;
+    body.querySelector("[data-wb-rank-calc]")?.addEventListener("click", () => {
+      document.getElementById("wbQuickCalcBtn")?.click();
+    });
     return;
   }
 
@@ -816,7 +822,15 @@ function renderWallboardDecisionStream() {
       </div>`;
   }).join("");
 
-  host.innerHTML = (polarBanner + summaryHtml + logsHtml) || `<div class="muted">—</div>`;
+  const combined = polarBanner + summaryHtml + logsHtml;
+  if (!combined) {
+    host.innerHTML = `<div style="padding:10px 4px;display:flex;justify-content:center;"><span class="empty-inline"><span class="empty-dot"></span><span>${escapeHtml(t("empty.noStrategy"))}</span><button type="button" class="btn btn-xs btn-empty-act" data-wb-stream-calc="1">⚡ ${escapeHtml(t("agc.calcOnce"))}</button></span></div>`;
+    host.querySelector("[data-wb-stream-calc]")?.addEventListener("click", () => {
+      document.getElementById("wbQuickCalcBtn")?.click();
+    });
+  } else {
+    host.innerHTML = combined;
+  }
 }
 
 function getWallboardSeriesDefs() {
@@ -865,7 +879,11 @@ function renderWallboardTrendChart() {
     series,
     leftUnit: "kW",
     rightUnit: "%",
-    emptyText: "—"
+    emptyText: t("empty.noTrend"),
+    emptyAction: {
+      label: `⚡ ${t("agc.calcOnce")}`,
+      onClick: () => document.getElementById("wbQuickCalcBtn")?.click()
+    }
   });
 
   if (wbHoverRatio !== null && pts.length > 0 && tipEl) {

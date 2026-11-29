@@ -164,6 +164,41 @@ function downloadCsv(filename, headers, rows) {
   URL.revokeObjectURL(a.href);
 }
 
+// 统一轻量空态渲染辅助（保持真实空态不造数，仅提供精炼短词与一键快捷入口）
+function renderEmptyTable(wrap, { text = "—", actionLabel = "", onAction = null } = {}) {
+  if (!wrap) return;
+  const actBtn = actionLabel && typeof onAction === "function"
+    ? `<button type="button" class="btn btn-xs btn-empty-act" data-empty-act="1">${escapeHtml(actionLabel)}</button>`
+    : "";
+  wrap.innerHTML = `<table class="data-table"><tbody><tr><td class="empty-cell"><span class="empty-inline"><span class="empty-dot" aria-hidden="true"></span><span>${escapeHtml(text)}</span>${actBtn}</span></td></tr></tbody></table>`;
+  if (actBtn) {
+    wrap.querySelector("[data-empty-act]")?.addEventListener("click", onAction);
+  }
+}
+
+function syncChartEmptyOverlay(canvas, emptyText, emptyAction) {
+  const host = canvas && canvas.parentElement;
+  if (!host) return;
+  let ov = host.querySelector(".chart-empty-overlay");
+  if (!emptyText && !emptyAction) {
+    if (ov) ov.hidden = true;
+    return;
+  }
+  if (!ov) {
+    ov = document.createElement("div");
+    ov.className = "chart-empty-overlay";
+    host.appendChild(ov);
+  }
+  const actHtml = emptyAction && emptyAction.label && typeof emptyAction.onClick === "function"
+    ? `<button type="button" class="btn btn-xs btn-empty-act" data-chart-empty-act="1">${escapeHtml(emptyAction.label)}</button>`
+    : "";
+  ov.innerHTML = `<span class="empty-inline"><span class="empty-dot" aria-hidden="true"></span><span>${escapeHtml(emptyText || "—")}</span>${actHtml}</span>`;
+  ov.hidden = false;
+  if (actHtml) {
+    ov.querySelector("[data-chart-empty-act]")?.addEventListener("click", emptyAction.onClick);
+  }
+}
+
 // =========================================================================
 // 全主题自适应 Canvas 2D 多曲线/双轴折线图绘制引擎（严禁纯白描边糊字）
 // =========================================================================
@@ -220,7 +255,7 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function drawLineChart(canvas, { labels = [], series = [], leftUnit = "kW", rightUnit = "%", emptyText = "暂无数据" }) {
+function drawLineChart(canvas, { labels = [], series = [], leftUnit = "kW", rightUnit = "%", emptyText = "—", emptyAction = null }) {
   if (!canvas) return;
   const host = canvas.parentElement || canvas;
   const rect = host.getBoundingClientRect();
@@ -246,14 +281,15 @@ function drawLineChart(canvas, { labels = [], series = [], leftUnit = "kW", righ
   const plotW = Math.max(40, width - padL - padR);
   const plotH = Math.max(40, height - padT - padB);
 
-  if (!labels.length || !series.length) {
-    ctx.fillStyle = pal.text;
-    ctx.font = "12.5px Inter, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(emptyText, width / 2, height / 2);
+  const hasAnyFiniteValue = labels.length > 0 && series.some((s) =>
+    Array.isArray(s.values) && s.values.some((v) => v !== null && v !== undefined && Number.isFinite(Number(v)))
+  );
+  if (!hasAnyFiniteValue) {
+    canvas._chartRenderMeta = { labels: [], series: [], padL, padT, plotW, plotH, mapX: () => padL, mapY: () => padT, pal, leftUnit, rightUnit, emptyText, emptyAction };
+    syncChartEmptyOverlay(canvas, emptyText || "—", emptyAction);
     return;
   }
+  syncChartEmptyOverlay(canvas, "", null);
 
   function calcBounds(list) {
     let min = Infinity;
@@ -381,13 +417,13 @@ function drawLineChart(canvas, { labels = [], series = [], leftUnit = "kW", righ
   });
 
   // 鼠标悬停十字准星与半透明圆角胶囊 Tooltip
-  canvas._chartRenderMeta = { labels, series, padL, padT, plotW, plotH, mapX, mapY, pal, leftUnit, rightUnit };
+  canvas._chartRenderMeta = { labels, series, padL, padT, plotW, plotH, mapX, mapY, pal, leftUnit, rightUnit, emptyText, emptyAction };
   if (!canvas._resizeObserved && typeof ResizeObserver !== "undefined") {
     canvas._resizeObserved = true;
     const ro = new ResizeObserver(() => {
       const m = canvas._chartRenderMeta;
       if (m && host.clientWidth > 0 && host.clientHeight > 0) {
-        drawLineChart(canvas, { labels: m.labels, series: m.series, leftUnit: m.leftUnit, rightUnit: m.rightUnit });
+        drawLineChart(canvas, { labels: m.labels, series: m.series, leftUnit: m.leftUnit, rightUnit: m.rightUnit, emptyText: m.emptyText, emptyAction: m.emptyAction });
       }
     });
     ro.observe(host);
@@ -402,13 +438,13 @@ function drawLineChart(canvas, { labels = [], series = [], leftUnit = "kW", righ
       if (mx < meta.padL || mx > meta.padL + meta.plotW) return;
       const ratio = (mx - meta.padL) / (meta.plotW || 1);
       const idx = Math.max(0, Math.min(meta.labels.length - 1, Math.round(ratio * (meta.labels.length - 1))));
-      drawLineChart(canvas, { labels: meta.labels, series: meta.series, leftUnit: meta.leftUnit, rightUnit: meta.rightUnit });
+      drawLineChart(canvas, { labels: meta.labels, series: meta.series, leftUnit: meta.leftUnit, rightUnit: meta.rightUnit, emptyText: meta.emptyText, emptyAction: meta.emptyAction });
       drawChartHover(canvas, idx);
     });
     canvas.addEventListener("mouseleave", () => {
       const meta = canvas._chartRenderMeta;
-      if (meta) {
-        drawLineChart(canvas, { labels: meta.labels, series: meta.series, leftUnit: meta.leftUnit, rightUnit: meta.rightUnit });
+      if (meta && meta.labels.length) {
+        drawLineChart(canvas, { labels: meta.labels, series: meta.series, leftUnit: meta.leftUnit, rightUnit: meta.rightUnit, emptyText: meta.emptyText, emptyAction: meta.emptyAction });
       }
     });
   }

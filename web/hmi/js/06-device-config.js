@@ -213,7 +213,23 @@ function renderDeviceConfigsTable() {
   if (!wrap) return;
   const rows = getFilteredDeviceConfigItems();
   if (!rows.length) {
-    wrap.innerHTML = `<table class="data-table"><tbody><tr><td class="empty-cell">—</td></tr></tbody></table>`;
+    const hasFilter = DevCfgState.groupFilter !== "all" || DevCfgState.stateFilter !== "all" || Boolean((DevCfgState.keyword || "").trim());
+    renderEmptyTable(wrap, {
+      text: t("empty.noMatch"),
+      actionLabel: hasFilter ? t("empty.resetFilter") : "",
+      onAction: hasFilter ? () => {
+        DevCfgState.groupFilter = "all";
+        DevCfgState.stateFilter = "all";
+        DevCfgState.keyword = "";
+        const gs = document.getElementById("dcGroupSelect");
+        if (gs) gs.value = "all";
+        const ss = document.getElementById("dcStateFilter");
+        if (ss) ss.value = "all";
+        const kw = document.getElementById("dcSearchInput");
+        if (kw) kw.value = "";
+        renderDeviceConfigsTable();
+      } : null
+    });
     return;
   }
 
@@ -508,16 +524,25 @@ async function openDeviceConfigForTarget(devType, devName, setType = "p_set") {
 function renderDeviceCurveHeader() {
   const c = DevCfgState.curve;
   const titleEl = document.getElementById("dcCurveTitle");
+  const savedBadge = document.getElementById("dcCurveSavedBadge");
   const metaEl = document.getElementById("dcCurveMeta");
   const interpSel = document.getElementById("dcCurveInterpSelect");
   const saveBtn = document.getElementById("dcSaveCurveBtn");
   if (!c) {
     if (titleEl) titleEl.textContent = t("devcfg.curveEditor");
+    if (savedBadge) savedBadge.hidden = true;
     if (metaEl) metaEl.textContent = "—";
     if (saveBtn) saveBtn.disabled = true;
     return;
   }
   if (titleEl) titleEl.textContent = c.dev_name;
+  if (savedBadge) {
+    savedBadge.hidden = false;
+    const isSavedClean = Boolean(c.has_saved) && !DevCfgState.curveDirty;
+    savedBadge.className = `badge mono ${isSavedClean ? "badge-ok" : "badge-warn"}`;
+    savedBadge.textContent = isSavedClean ? t("empty.curveSaved") : t("empty.curveUnsaved");
+    savedBadge.title = t("devcfg.pasteHint");
+  }
   if (metaEl) {
     const lo = c.effective_min !== null && c.effective_min !== undefined ? fmtNum(c.effective_min, 1) : "--";
     const hi = c.effective_max !== null && c.effective_max !== undefined ? fmtNum(c.effective_max, 1) : "--";
@@ -771,7 +796,7 @@ function renderDeviceCurveGrid() {
       cells.push(`
         <td class="mono muted dc-slot-lbl ${isNow ? "is-now-slot" : ""}">${c.labels[idx]}</td>
         <td class="cell-edit num ${isNow ? "is-now-slot" : ""}">
-          <input type="number" step="any" class="grid-control num" data-curve-idx="${idx}" value="${escapeHtml(String(c.points[idx]))}" />
+          <input type="number" step="any" class="grid-control num" data-curve-idx="${idx}" title="${escapeHtml(t("devcfg.pasteHint"))}" value="${escapeHtml(String(c.points[idx]))}" />
         </td>`);
     }
     rowsHtml.push(`<tr>${cells.join("")}</tr>`);
@@ -792,9 +817,13 @@ function renderDeviceCurveGrid() {
   wrap.querySelectorAll("input[data-curve-idx]").forEach((inp) => {
     inp.addEventListener("input", () => {
       const idx = Number(inp.dataset.curveIdx);
-      const val = Number(inp.value);
+      const raw = inp.value.trim();
+      const val = Number(raw);
       const td = inp.closest("td");
-      if (!Number.isFinite(val)) {
+      const hasMin = c.effective_min !== null && c.effective_min !== undefined && Number.isFinite(Number(c.effective_min));
+      const hasMax = c.effective_max !== null && c.effective_max !== undefined && Number.isFinite(Number(c.effective_max));
+      const outBounds = (hasMin && val < Number(c.effective_min) - 1e-6) || (hasMax && val > Number(c.effective_max) + 1e-6) || (!c.allow_negative && val < -1e-6);
+      if (raw === "" || !Number.isFinite(val) || outBounds) {
         if (td) td.classList.add("is-invalid");
         return;
       }
@@ -803,6 +832,51 @@ function renderDeviceCurveGrid() {
       DevCfgState.curveDirty = true;
       renderDeviceCurveHeader();
       drawDeviceCurveCanvas();
+    });
+
+    // 支持从 Excel / CSV / 多行文本直接粘贴批量录入时段数值
+    inp.addEventListener("paste", (ev) => {
+      const text = ev.clipboardData && ev.clipboardData.getData("text");
+      if (!text) return;
+      const lines = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const nums = [];
+      if (lines.length > 1) {
+        lines.forEach((line) => {
+          const parts = line.split(/[,\t;\s]+/).filter(Boolean);
+          const candidate = parts.length >= 3 ? Number(parts[2]) : Number(parts[parts.length - 1]);
+          if (Number.isFinite(candidate)) nums.push(candidate);
+        });
+      } else {
+        const tokens = text.split(/[,\t;]+/).map((s) => s.trim()).filter(Boolean);
+        if (tokens.length > 1) {
+          tokens.forEach((tk) => {
+            const n = Number(tk);
+            if (Number.isFinite(n)) nums.push(n);
+          });
+        }
+      }
+      if (nums.length < 2) return;
+      ev.preventDefault();
+      _pushCurveUndoSnapshot();
+      const startIdx = nums.length === 96 ? 0 : Number(inp.dataset.curveIdx);
+      const hasMin = c.effective_min !== null && c.effective_min !== undefined && Number.isFinite(Number(c.effective_min));
+      const hasMax = c.effective_max !== null && c.effective_max !== undefined && Number.isFinite(Number(c.effective_max));
+      let applied = 0;
+      for (let k = 0; k < nums.length && startIdx + k < 96; k++) {
+        let v = nums[k];
+        if (!c.allow_negative) v = Math.max(0, v);
+        if (hasMin) v = Math.max(Number(c.effective_min), v);
+        if (hasMax && (!hasMin || Number(c.effective_max) >= Number(c.effective_min))) {
+          v = Math.min(Number(c.effective_max), v);
+        }
+        DevCfgState.curve.points[startIdx + k] = Math.round(v * 1000) / 1000;
+        applied += 1;
+      }
+      DevCfgState.curveDirty = true;
+      renderDeviceCurveHeader();
+      drawDeviceCurveCanvas();
+      renderDeviceCurveGrid();
+      showToast(`${t("devcfg.pasteApplied")}: ${applied}`, "ok");
     });
   });
 }
