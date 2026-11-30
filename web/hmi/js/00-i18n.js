@@ -368,7 +368,14 @@ const I18N_DICT = {
     "overview.leftPanelTitle": "直流与氢能指标",
     "overview.rightPanelTitle": "交流与运行指标",
     "overview.islandGuard": "全站储能与孤岛状态",
-    "overview.polarChannel": "极地折算与四遥通道"
+    "overview.polarChannel": "极地折算与四遥通道",
+    "nav.grpSituational": "全景态势",
+    "nav.grpDispatch": "协调控制",
+    "nav.grpMonitor": "模型与监测",
+    "nav.collapseRail": "收起为图标轨",
+    "nav.expandRail": "展开完整导航",
+    "nav.resizeTip": "拖动调整宽度 · 双击恢复默认",
+    "nav.dragSortTip": "按住拖动排序 (Alt+↑/↓)"
   },
   "en-US": {
     "app.title": "Qinling Microgrid AGC Console",
@@ -738,7 +745,14 @@ const I18N_DICT = {
     "overview.leftPanelTitle": "DC & Hydrogen Metrics",
     "overview.rightPanelTitle": "AC & Runtime Metrics",
     "overview.islandGuard": "System BESS & Island",
-    "overview.polarChannel": "Polar Cap & SCADA Link"
+    "overview.polarChannel": "Polar Cap & SCADA Link",
+    "nav.grpSituational": "Situational",
+    "nav.grpDispatch": "AGC Dispatch",
+    "nav.grpMonitor": "Model & Telemetry",
+    "nav.collapseRail": "Collapse to Rail",
+    "nav.expandRail": "Expand Sidebar",
+    "nav.resizeTip": "Drag to resize · Double-click to reset",
+    "nav.dragSortTip": "Drag to reorder (Alt+↑/↓)"
   },
   "ru-RU": {
     "app.title": "Консоль АРЧМ Циньлин",
@@ -1108,7 +1122,14 @@ const I18N_DICT = {
     "overview.leftPanelTitle": "Показатели DC и H2",
     "overview.rightPanelTitle": "Показатели AC и связь",
     "overview.islandGuard": "Общий СНЭЭ и остров",
-    "overview.polarChannel": "Полярн. коэф. и ТУ/ТР"
+    "overview.polarChannel": "Полярн. коэф. и ТУ/ТР",
+    "nav.grpSituational": "Обзор сети",
+    "nav.grpDispatch": "Контур АРЧМ",
+    "nav.grpMonitor": "Модель и ТИ",
+    "nav.collapseRail": "Свернуть в значки",
+    "nav.expandRail": "Развернуть меню",
+    "nav.resizeTip": "Тяните для ширины · Двойной клик сброс",
+    "nav.dragSortTip": "Перетащите для порядка (Alt+↑/↓)"
   }
 };
 

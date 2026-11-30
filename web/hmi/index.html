@@ -36,15 +36,22 @@
         try {
           const sbMode = localStorage.getItem("agcSidebarMode") === "embed" ? "embed" : "float";
           const embedHidden = localStorage.getItem("agcSidebarEmbedHidden") === "1";
+          const sbRail = localStorage.getItem("agcSidebarRail") === "1";
+          const rawW = Number(localStorage.getItem("agcSidebarWidth") || 208);
+          const sbW = Number.isFinite(rawW) ? Math.max(172, Math.min(320, Math.round(rawW))) : 208;
           document.documentElement.dataset.sidebarMode = sbMode;
           document.documentElement.dataset.sidebarOpen = sbMode === "embed" && !embedHidden ? "true" : "false";
+          document.documentElement.dataset.sidebarRail = sbRail ? "true" : "false";
+          document.documentElement.style.setProperty("--sidebar-w", sbW + "px");
         } catch (_e) {
           document.documentElement.dataset.sidebarMode = "float";
           document.documentElement.dataset.sidebarOpen = "false";
+          document.documentElement.dataset.sidebarRail = "false";
+          document.documentElement.style.setProperty("--sidebar-w", "208px");
         }
       })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=20261129-fix42" />
+    <link rel="stylesheet" href="/styles.css?v=20261130-fix43" />
   </head>
   <body>
     <div class="app-shell">
@@ -157,58 +164,124 @@
       <div class="app-body">
         <div id="sidebarEdgeTrigger" class="sidebar-edge-trigger" aria-hidden="true"></div>
         <aside id="appSidebar" class="app-sidebar">
-          <nav class="page-nav" aria-label="Primary">
-            <button type="button" data-nav-page="wallboard" class="is-active" data-i18n-title="nav.wallboard">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M6 12l3-3 3 2 5-5"/></svg>
-              <span class="nav-label" data-i18n="nav.wallboard">大屏主画面</span>
-            </button>
-            <button type="button" data-nav-page="overview" data-i18n-title="nav.overview">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
-              <span class="nav-label" data-i18n="nav.overview">主页</span>
-            </button>
-            <button type="button" data-nav-page="agc-control" data-i18n-title="nav.agcControl">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/></svg>
-              <span class="nav-label" data-i18n="nav.agcControl">AGC 控制</span>
-            </button>
-            <button type="button" data-nav-page="device-config" data-i18n-title="nav.deviceConfig">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="11" cy="18" r="2" fill="currentColor"/></svg>
-              <span class="nav-label" data-i18n="nav.deviceConfig">设备配置</span>
-            </button>
-            <button type="button" data-nav-page="diagram" data-i18n-title="nav.diagram">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7.5 6h9M6.5 8.2 10.7 15.8M17.5 8.2 13.3 15.8"/></svg>
-              <span class="nav-label" data-i18n="nav.diagram">接线图</span>
-            </button>
-            <button type="button" data-nav-page="model" data-i18n-title="nav.model">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg>
-              <span class="nav-label" data-i18n="nav.model">电网模型</span>
-            </button>
-            <button type="button" data-nav-page="measurements" data-i18n-title="nav.measurements">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M2 12h4l2.5-6 4 12 2.5-6H22"/></svg>
-              <span class="nav-label" data-i18n="nav.measurements">实时量测</span>
-            </button>
-            <button type="button" data-nav-page="commands" data-i18n-title="nav.commands">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M13 2 3 14h8l-1 8 10-12h-8Z"/></svg>
-              <span class="nav-label" data-i18n="nav.commands">控制指令</span>
-            </button>
-            <button type="button" data-nav-page="curves" data-i18n-title="nav.curves">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 3v18h18"/><path d="m6 15 4-4 3 3 6-7"/></svg>
-              <span class="nav-label" data-i18n="nav.curves">曲线查询</span>
-            </button>
-            <button type="button" data-nav-page="history" data-i18n-title="nav.history">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg>
-              <span class="nav-label" data-i18n="nav.history">运行日志</span>
-            </button>
+          <nav id="primaryPageNav" class="page-nav" aria-label="Primary">
+            <span id="navSlidingIndicator" class="nav-indicator" aria-hidden="true"></span>
+
+            <!-- 分组 1：全景态势 -->
+            <div class="nav-acc-group is-open" data-acc-group="situational">
+              <button type="button" class="nav-acc-head" data-acc-toggle="situational" aria-expanded="true" data-i18n-title="nav.grpSituational">
+                <span class="nav-icon-slot">
+                  <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+                </span>
+                <span class="nav-label nav-grp-label" data-i18n="nav.grpSituational">全景态势</span>
+                <svg class="acc-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+              </button>
+              <div class="acc-children">
+                <div class="acc-inner" data-sort-group="situational">
+                  <button type="button" class="nav-item-btn is-active" data-nav-page="wallboard" data-i18n-title="nav.wallboard">
+                    <span class="nav-icon-slot"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M6 12l3-3 3 2 5-5"/></svg></span>
+                    <span class="nav-label" data-i18n="nav.wallboard">大屏主画面</span>
+                    <span class="nav-drag-handle" data-i18n-title="nav.dragSortTip" aria-hidden="true">⋮⋮</span>
+                  </button>
+                  <button type="button" class="nav-item-btn" data-nav-page="overview" data-i18n-title="nav.overview">
+                    <span class="nav-icon-slot"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg></span>
+                    <span class="nav-label" data-i18n="nav.overview">主页</span>
+                    <span class="nav-drag-handle" data-i18n-title="nav.dragSortTip" aria-hidden="true">⋮⋮</span>
+                  </button>
+                  <button type="button" class="nav-item-btn" data-nav-page="diagram" data-i18n-title="nav.diagram">
+                    <span class="nav-icon-slot"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7.5 6h9M6.5 8.2 10.7 15.8M17.5 8.2 13.3 15.8"/></svg></span>
+                    <span class="nav-label" data-i18n="nav.diagram">接线图</span>
+                    <span class="nav-drag-handle" data-i18n-title="nav.dragSortTip" aria-hidden="true">⋮⋮</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 分组 2：协调控制 -->
+            <div class="nav-acc-group is-open" data-acc-group="dispatch">
+              <button type="button" class="nav-acc-head" data-acc-toggle="dispatch" aria-expanded="true" data-i18n-title="nav.grpDispatch">
+                <span class="nav-icon-slot">
+                  <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83"/><circle cx="12" cy="12" r="3.5"/></svg>
+                </span>
+                <span class="nav-label nav-grp-label" data-i18n="nav.grpDispatch">协调控制</span>
+                <svg class="acc-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+              </button>
+              <div class="acc-children">
+                <div class="acc-inner" data-sort-group="dispatch">
+                  <button type="button" class="nav-item-btn" data-nav-page="agc-control" data-i18n-title="nav.agcControl">
+                    <span class="nav-icon-slot"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/></svg></span>
+                    <span class="nav-label" data-i18n="nav.agcControl">AGC 控制</span>
+                    <span class="nav-drag-handle" data-i18n-title="nav.dragSortTip" aria-hidden="true">⋮⋮</span>
+                  </button>
+                  <button type="button" class="nav-item-btn" data-nav-page="device-config" data-i18n-title="nav.deviceConfig">
+                    <span class="nav-icon-slot"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="11" cy="18" r="2" fill="currentColor"/></svg></span>
+                    <span class="nav-label" data-i18n="nav.deviceConfig">设备配置</span>
+                    <span class="nav-drag-handle" data-i18n-title="nav.dragSortTip" aria-hidden="true">⋮⋮</span>
+                  </button>
+                  <button type="button" class="nav-item-btn" data-nav-page="commands" data-i18n-title="nav.commands">
+                    <span class="nav-icon-slot"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M13 2 3 14h8l-1 8 10-12h-8Z"/></svg></span>
+                    <span class="nav-label" data-i18n="nav.commands">控制指令</span>
+                    <span class="nav-drag-handle" data-i18n-title="nav.dragSortTip" aria-hidden="true">⋮⋮</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 分组 3：模型与监测 -->
+            <div class="nav-acc-group is-open" data-acc-group="monitor">
+              <button type="button" class="nav-acc-head" data-acc-toggle="monitor" aria-expanded="true" data-i18n-title="nav.grpMonitor">
+                <span class="nav-icon-slot">
+                  <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 3v18h18"/><path d="M7 16l4-5 4 3 5-7"/></svg>
+                </span>
+                <span class="nav-label nav-grp-label" data-i18n="nav.grpMonitor">模型与监测</span>
+                <svg class="acc-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+              </button>
+              <div class="acc-children">
+                <div class="acc-inner" data-sort-group="monitor">
+                  <button type="button" class="nav-item-btn" data-nav-page="model" data-i18n-title="nav.model">
+                    <span class="nav-icon-slot"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg></span>
+                    <span class="nav-label" data-i18n="nav.model">电网模型</span>
+                    <span class="nav-drag-handle" data-i18n-title="nav.dragSortTip" aria-hidden="true">⋮⋮</span>
+                  </button>
+                  <button type="button" class="nav-item-btn" data-nav-page="measurements" data-i18n-title="nav.measurements">
+                    <span class="nav-icon-slot"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M2 12h4l2.5-6 4 12 2.5-6H22"/></svg></span>
+                    <span class="nav-label" data-i18n="nav.measurements">实时量测</span>
+                    <span class="nav-drag-handle" data-i18n-title="nav.dragSortTip" aria-hidden="true">⋮⋮</span>
+                  </button>
+                  <button type="button" class="nav-item-btn" data-nav-page="curves" data-i18n-title="nav.curves">
+                    <span class="nav-icon-slot"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 3v18h18"/><path d="m6 15 4-4 3 3 6-7"/></svg></span>
+                    <span class="nav-label" data-i18n="nav.curves">曲线查询</span>
+                    <span class="nav-drag-handle" data-i18n-title="nav.dragSortTip" aria-hidden="true">⋮⋮</span>
+                  </button>
+                  <button type="button" class="nav-item-btn" data-nav-page="history" data-i18n-title="nav.history">
+                    <span class="nav-icon-slot"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg></span>
+                    <span class="nav-label" data-i18n="nav.history">运行日志</span>
+                    <span class="nav-drag-handle" data-i18n-title="nav.dragSortTip" aria-hidden="true">⋮⋮</span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </nav>
+
           <div class="sidebar-footer">
             <div class="segmented sidebar-mode-seg" id="sidebarModeGroup" role="group">
               <button type="button" class="is-active" data-set-sidebar-mode="float" data-i18n="nav.modeFloat">悬浮</button>
               <button type="button" data-set-sidebar-mode="embed" data-i18n="nav.modeEmbed">内嵌</button>
             </div>
-            <button id="appSidebarToggle" class="sidebar-toggle-btn" type="button" data-i18n-title="nav.hideSidebar">
-              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M15 18l-6-6 6-6"/><path d="M4 5v14"/></svg>
-              <span class="nav-label" data-i18n="nav.hideSidebar">隐藏侧栏</span>
-            </button>
+            <div class="sidebar-foot-actions">
+              <button id="sidebarRailToggle" class="sidebar-toggle-btn" type="button" data-i18n-title="nav.collapseRail">
+                <span class="nav-icon-slot">
+                  <svg id="sidebarRailIco" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 9l-3 3 3 3"/></svg>
+                </span>
+                <span id="sidebarRailLabel" class="nav-label" data-i18n="nav.collapseRail">收起为图标轨</span>
+              </button>
+              <button id="appSidebarToggle" class="sidebar-icon-hide-btn" type="button" data-i18n-title="nav.hideSidebar" aria-label="Hide Sidebar">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"/></svg>
+              </button>
+            </div>
           </div>
+
+          <div id="sidebarResizer" class="sidebar-resizer" data-i18n-title="nav.resizeTip" title="拖动调整宽度 · 双击恢复默认"></div>
         </aside>
 
         <main class="page-main">
@@ -2153,15 +2226,16 @@
       </div>
     </dialog>
 
+    <div id="sidebarFlyout" class="sidebar-flyout" hidden role="menu" aria-label="Sidebar Submenu"></div>
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-    <script defer src="/js/00-i18n.js?v=20261129-fix42"></script>
-    <script defer src="/js/01-core.js?v=20261129-fix42"></script>
-    <script defer src="/js/02-overview-diagram.js?v=20261129-fix42"></script>
-    <script defer src="/js/03-agc-control.js?v=20261129-fix42"></script>
-    <script defer src="/js/04-monitor-pages.js?v=20261129-fix42"></script>
-    <script defer src="/js/06-device-config.js?v=20261129-fix42"></script>
-    <script defer src="/js/07-wallboard.js?v=20261129-fix42"></script>
-    <script defer src="/js/05-bootstrap.js?v=20261129-fix42"></script>
+    <script defer src="/js/00-i18n.js?v=20261130-fix43"></script>
+    <script defer src="/js/01-core.js?v=20261130-fix43"></script>
+    <script defer src="/js/02-overview-diagram.js?v=20261130-fix43"></script>
+    <script defer src="/js/03-agc-control.js?v=20261130-fix43"></script>
+    <script defer src="/js/04-monitor-pages.js?v=20261130-fix43"></script>
+    <script defer src="/js/06-device-config.js?v=20261130-fix43"></script>
+    <script defer src="/js/07-wallboard.js?v=20261130-fix43"></script>
+    <script defer src="/js/05-bootstrap.js?v=20261130-fix43"></script>
   </body>
 </html>

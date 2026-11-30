@@ -79,6 +79,11 @@ function applyLangChoice(lang) {
   syncLangControls(nextLang);
   applyI18n();
   syncWallboardShellControls();
+  if (typeof syncSidebarRailControls === "function") syncSidebarRailControls();
+  if (typeof hideSidebarFlyout === "function") hideSidebarFlyout(true);
+  requestAnimationFrame(() => {
+    if (typeof syncNavIndicator === "function") syncNavIndicator(true);
+  });
   syncThemePickerTrigger(document.documentElement.dataset.theme || "celestial-aurora");
   renderThemePopover();
   updateTopbar();
@@ -242,12 +247,18 @@ async function refreshSnapshot(forceFull = false) {
 
 async function switchPage(pageName) {
   AGCState.page = pageName;
-  document.querySelectorAll(".page-nav button").forEach((b) => {
+  document.querySelectorAll(".page-nav button[data-nav-page]").forEach((b) => {
     b.classList.toggle("is-active", b.dataset.navPage === pageName);
   });
   document.querySelectorAll(".page-section").forEach((sec) => {
     sec.classList.toggle("is-active", sec.dataset.page === pageName);
   });
+  if (typeof syncActiveNavGroupState === "function") {
+    syncActiveNavGroupState(true);
+  }
+  if (typeof syncNavIndicator === "function") {
+    syncNavIndicator(false);
+  }
   if (typeof syncWallboardShellControls === "function") {
     syncWallboardShellControls();
   }
@@ -308,11 +319,29 @@ function redrawActiveCharts() {
   }
 }
 
+const SIDEBAR_DEFAULT_W = 208;
+const SIDEBAR_MIN_W = 172;
+const SIDEBAR_MAX_W = 320;
+
 let _sidebarHideTimer = null;
 let _sidebarCooldownUntil = 0;
+let _navIndicatorReady = false;
+let _flyoutCloseTimer = null;
+let _activeFlyoutGroup = null;
+let _navDragSuppressClick = false;
 
 function getSidebarMode() {
   return document.documentElement.dataset.sidebarMode === "embed" ? "embed" : "float";
+}
+
+function isSidebarRail() {
+  return document.documentElement.dataset.sidebarRail === "true";
+}
+
+function getSidebarCurrentWidth() {
+  if (isSidebarRail()) return 56;
+  const raw = parseFloat(document.documentElement.style.getPropertyValue("--sidebar-w")) || SIDEBAR_DEFAULT_W;
+  return Math.max(SIDEBAR_MIN_W, Math.min(SIDEBAR_MAX_W, Math.round(raw)));
 }
 
 function syncSidebarModeControls() {
@@ -322,6 +351,225 @@ function syncSidebarModeControls() {
   });
 }
 
+function syncSidebarRailControls() {
+  const rail = isSidebarRail();
+  const btn = document.getElementById("sidebarRailToggle");
+  const lbl = document.getElementById("sidebarRailLabel");
+  const ico = document.getElementById("sidebarRailIco");
+  const key = rail ? "nav.expandRail" : "nav.collapseRail";
+  if (lbl) {
+    lbl.dataset.i18n = key;
+    lbl.textContent = t(key);
+  }
+  if (btn) {
+    btn.dataset.i18nTitle = key;
+    btn.title = t(key);
+    btn.setAttribute("aria-expanded", rail ? "false" : "true");
+  }
+  if (ico) {
+    ico.innerHTML = rail
+      ? '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M13 9l3 3-3 3"/>'
+      : '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 9l-3 3 3 3"/>';
+  }
+}
+
+function setSidebarRail(rail, persist = true) {
+  const flag = Boolean(rail);
+  const changed = isSidebarRail() !== flag;
+  document.documentElement.dataset.sidebarRail = flag ? "true" : "false";
+  if (!flag) hideSidebarFlyout(true);
+  if (persist) {
+    try { localStorage.setItem("agcSidebarRail", flag ? "1" : "0"); } catch (_e) {}
+  }
+  syncSidebarRailControls();
+  requestAnimationFrame(() => syncNavIndicator(false));
+  if (changed) {
+    setTimeout(() => {
+      syncNavIndicator(false);
+      window.dispatchEvent(new Event("resize"));
+      redrawActiveCharts();
+    }, 215);
+  }
+}
+
+function syncActiveNavGroupState(autoExpandActive = false) {
+  document.querySelectorAll(".nav-acc-group").forEach((grp) => {
+    const hasActive = Boolean(grp.querySelector(".nav-item-btn.is-active"));
+    grp.classList.toggle("has-active-child", hasActive);
+    if (hasActive && autoExpandActive && !grp.classList.contains("is-open")) {
+      grp.classList.add("is-open");
+      grp.querySelector(".nav-acc-head")?.setAttribute("aria-expanded", "true");
+      persistAccordionState();
+    }
+  });
+}
+
+function syncNavIndicator(instant = false) {
+  const navEl = document.getElementById("primaryPageNav");
+  const indEl = document.getElementById("navSlidingIndicator");
+  if (!navEl || !indEl) return;
+  if (document.documentElement.dataset.sidebarOpen !== "true") return;
+
+  const activeBtn = navEl.querySelector(".nav-item-btn.is-active");
+  if (!activeBtn) {
+    indEl.classList.remove("is-ready");
+    return;
+  }
+  const grp = activeBtn.closest(".nav-acc-group");
+  const useGroupHead = isSidebarRail() || (grp && !grp.classList.contains("is-open"));
+  const targetEl = (useGroupHead && grp ? grp.querySelector(".nav-acc-head") : activeBtn) || activeBtn;
+
+  const navRect = navEl.getBoundingClientRect();
+  const itemRect = targetEl.getBoundingClientRect();
+  if (navRect.height <= 0 || itemRect.height <= 0) return;
+
+  const y = itemRect.top - navRect.top + navEl.scrollTop;
+  const forceInstant = instant || !_navIndicatorReady;
+  if (forceInstant) indEl.style.transition = "none";
+  indEl.style.transform = `translate3d(0, ${Math.round(y)}px, 0)`;
+  indEl.style.height = `${Math.round(itemRect.height)}px`;
+  indEl.classList.add("is-ready");
+  _navIndicatorReady = true;
+  if (forceInstant) {
+    indEl.getBoundingClientRect();
+    indEl.style.transition = "";
+  }
+}
+
+function persistAccordionState() {
+  try {
+    const state = {};
+    document.querySelectorAll(".nav-acc-group[data-acc-group]").forEach((grp) => {
+      state[grp.dataset.accGroup] = grp.classList.contains("is-open");
+    });
+    localStorage.setItem("agcSidebarAccState", JSON.stringify(state));
+  } catch (_e) {}
+}
+
+function restoreAccordionAndOrder() {
+  // 恢复导航项自定义排序
+  try {
+    const rawOrder = localStorage.getItem("agcSidebarOrder");
+    if (rawOrder) {
+      const orderMap = JSON.parse(rawOrder);
+      if (orderMap && typeof orderMap === "object") {
+        Object.entries(orderMap).forEach(([grpKey, pageIds]) => {
+          if (!Array.isArray(pageIds)) return;
+          const container = document.querySelector(`.acc-inner[data-sort-group="${grpKey}"]`);
+          if (!container) return;
+          pageIds.forEach((pid) => {
+            const btn = container.querySelector(`.nav-item-btn[data-nav-page="${pid}"]`);
+            if (btn) container.appendChild(btn);
+          });
+        });
+      }
+    }
+  } catch (_e) {}
+
+  // 恢复手风琴分组展开态（当前激活页面所属分组强制展开）
+  try {
+    const rawAcc = localStorage.getItem("agcSidebarAccState");
+    if (rawAcc) {
+      const accMap = JSON.parse(rawAcc);
+      if (accMap && typeof accMap === "object") {
+        document.querySelectorAll(".nav-acc-group[data-acc-group]").forEach((grp) => {
+          const k = grp.dataset.accGroup;
+          if (Object.prototype.hasOwnProperty.call(accMap, k)) {
+            const open = Boolean(accMap[k]);
+            grp.classList.toggle("is-open", open);
+            grp.querySelector(".nav-acc-head")?.setAttribute("aria-expanded", open ? "true" : "false");
+          }
+        });
+      }
+    }
+  } catch (_e) {}
+  syncActiveNavGroupState(true);
+}
+
+function persistSidebarOrder() {
+  try {
+    const orderMap = {};
+    document.querySelectorAll(".acc-inner[data-sort-group]").forEach((box) => {
+      const key = box.dataset.sortGroup;
+      orderMap[key] = Array.from(box.querySelectorAll(".nav-item-btn[data-nav-page]")).map((b) => b.dataset.navPage);
+    });
+    localStorage.setItem("agcSidebarOrder", JSON.stringify(orderMap));
+  } catch (_e) {}
+}
+
+// ④ 折叠图标轨态脱离文档流浮出式菜单（Flyout Popover + 150ms 延迟关闭容错）
+function hideSidebarFlyout(immediate = false) {
+  if (_flyoutCloseTimer) {
+    clearTimeout(_flyoutCloseTimer);
+    _flyoutCloseTimer = null;
+  }
+  const flyoutEl = document.getElementById("sidebarFlyout");
+  if (!flyoutEl) return;
+  if (immediate) {
+    flyoutEl.hidden = true;
+    _activeFlyoutGroup = null;
+    return;
+  }
+  _flyoutCloseTimer = setTimeout(() => {
+    _flyoutCloseTimer = null;
+    flyoutEl.hidden = true;
+    _activeFlyoutGroup = null;
+  }, 150);
+}
+
+function openSidebarFlyout(grpEl, triggerEl) {
+  if (!isSidebarRail() || !grpEl || !triggerEl) return;
+  const flyoutEl = document.getElementById("sidebarFlyout");
+  if (!flyoutEl) return;
+  if (_flyoutCloseTimer) {
+    clearTimeout(_flyoutCloseTimer);
+    _flyoutCloseTimer = null;
+  }
+  if (_sidebarHideTimer) {
+    clearTimeout(_sidebarHideTimer);
+    _sidebarHideTimer = null;
+  }
+
+  const grpKey = grpEl.dataset.accGroup || "";
+  _activeFlyoutGroup = grpKey;
+  const titleTxt = grpEl.querySelector(".nav-grp-label")?.textContent || "";
+  const items = Array.from(grpEl.querySelectorAll(".nav-item-btn[data-nav-page]"));
+
+  flyoutEl.innerHTML = `
+    <div class="flyout-head">${escapeHtml(titleTxt)}</div>
+    ${items.map((btn) => {
+      const pageId = btn.dataset.navPage || "";
+      const labelTxt = btn.querySelector(".nav-label")?.textContent || pageId;
+      const icoHtml = btn.querySelector(".nav-icon-slot")?.innerHTML || "";
+      const activeCls = btn.classList.contains("is-active") ? "is-active" : "";
+      return `<button type="button" class="flyout-item ${activeCls}" role="menuitem" data-flyout-page="${escapeHtml(pageId)}">
+        <span class="nav-icon-slot">${icoHtml}</span>
+        <span class="nav-label">${escapeHtml(labelTxt)}</span>
+      </button>`;
+    }).join("")}
+  `;
+
+  flyoutEl.querySelectorAll("[data-flyout-page]").forEach((fBtn) => {
+    fBtn.addEventListener("click", () => {
+      const targetPage = fBtn.dataset.flyoutPage;
+      hideSidebarFlyout(true);
+      if (targetPage) switchPage(targetPage);
+      if (getSidebarMode() === "float") {
+        scheduleCloseFloatingSidebar(100);
+      }
+    });
+  });
+
+  flyoutEl.hidden = false;
+  const rect = triggerEl.getBoundingClientRect();
+  const fh = flyoutEl.offsetHeight || 140;
+  const fw = flyoutEl.offsetWidth || 192;
+  const top = Math.min(window.innerHeight - fh - 8, Math.max(46, Math.round(rect.top)));
+  const left = Math.min(window.innerWidth - fw - 8, Math.round(rect.right + 6));
+  flyoutEl.style.top = `${top}px`;
+  flyoutEl.style.left = `${left}px`;
+}
+
 function setSidebarOpen(open, { manual = false, persistEmbed = true } = {}) {
   if (_sidebarHideTimer) {
     clearTimeout(_sidebarHideTimer);
@@ -329,16 +577,24 @@ function setSidebarOpen(open, { manual = false, persistEmbed = true } = {}) {
   }
   const flag = Boolean(open);
   const mode = getSidebarMode();
-  if (!flag && manual) {
-    _sidebarCooldownUntil = Date.now() + 450;
+  if (!flag) {
+    hideSidebarFlyout(true);
+    if (manual) _sidebarCooldownUntil = Date.now() + 450;
   }
   const changed = (document.documentElement.dataset.sidebarOpen === "true") !== flag;
   document.documentElement.dataset.sidebarOpen = flag ? "true" : "false";
   if (mode === "embed" && persistEmbed) {
     try { localStorage.setItem("agcSidebarEmbedHidden", flag ? "0" : "1"); } catch (_e) {}
   }
+  if (flag) {
+    requestAnimationFrame(() => syncNavIndicator(true));
+  }
   if (changed && mode === "embed") {
-    setTimeout(redrawActiveCharts, 200);
+    setTimeout(() => {
+      syncNavIndicator(false);
+      window.dispatchEvent(new Event("resize"));
+      redrawActiveCharts();
+    }, 215);
   }
 }
 
@@ -351,11 +607,12 @@ function setSidebarMode(mode, persist = true) {
   }
   syncSidebarModeControls();
   if (target === "embed") {
-    // 切换至内嵌模式时立即常驻展示（用户仍可随时点击隐藏）
     setSidebarOpen(true, { persistEmbed: persist });
   } else if (prev === "embed") {
-    // 从内嵌切至悬浮模式时保持当前打开以便用户看见切换反馈，移出左栏后自动隐藏
-    setTimeout(redrawActiveCharts, 200);
+    setTimeout(() => {
+      window.dispatchEvent(new Event("resize"));
+      redrawActiveCharts();
+    }, 215);
   }
 }
 
@@ -370,17 +627,232 @@ function closeFloatingSidebar(manual = false) {
 
 function scheduleCloseFloatingSidebar(delayMs = 150) {
   if (getSidebarMode() !== "float") return;
+  if (document.body.classList.contains("is-resizing-col")) return;
   if (_sidebarHideTimer) clearTimeout(_sidebarHideTimer);
   _sidebarHideTimer = setTimeout(() => {
     _sidebarHideTimer = null;
-    if (getSidebarMode() === "float") {
+    const flyoutEl = document.getElementById("sidebarFlyout");
+    if (flyoutEl && !flyoutEl.hidden && flyoutEl.matches(":hover")) return;
+    if (getSidebarMode() === "float" && !document.body.classList.contains("is-resizing-col")) {
+      hideSidebarFlyout(true);
       document.documentElement.dataset.sidebarOpen = "false";
     }
   }, delayMs);
 }
 
-function bindGlobalShellEvents() {
+function bindSidebarAdvancedInteractions() {
+  restoreAccordionAndOrder();
   syncSidebarModeControls();
+  syncSidebarRailControls();
+
+  const navEl = document.getElementById("primaryPageNav");
+  const sidebarEl = document.getElementById("appSidebar");
+  const flyoutEl = document.getElementById("sidebarFlyout");
+  const resizerEl = document.getElementById("sidebarResizer");
+
+  // 折叠图标轨切换按钮
+  document.getElementById("sidebarRailToggle")?.addEventListener("click", () => {
+    setSidebarRail(!isSidebarRail(), true);
+  });
+
+  // ③ 手风琴分组展开/收起 + ④ 图标轨悬停/点击浮出菜单
+  document.querySelectorAll(".nav-acc-group").forEach((grp) => {
+    const headBtn = grp.querySelector(".nav-acc-head");
+    const childrenWrap = grp.querySelector(".acc-children");
+    if (!headBtn) return;
+
+    headBtn.addEventListener("click", () => {
+      if (isSidebarRail()) {
+        openSidebarFlyout(grp, headBtn);
+        return;
+      }
+      const nextOpen = !grp.classList.contains("is-open");
+      grp.classList.toggle("is-open", nextOpen);
+      headBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+      persistAccordionState();
+      requestAnimationFrame(() => syncNavIndicator(false));
+    });
+
+    headBtn.addEventListener("mouseenter", () => {
+      if (isSidebarRail()) {
+        openSidebarFlyout(grp, headBtn);
+      }
+    });
+    headBtn.addEventListener("mouseleave", () => {
+      if (isSidebarRail()) {
+        hideSidebarFlyout(false);
+      }
+    });
+
+    childrenWrap?.addEventListener("transitionend", (ev) => {
+      if (ev.propertyName === "grid-template-rows") {
+        syncNavIndicator(false);
+      }
+    });
+  });
+
+  flyoutEl?.addEventListener("mouseenter", () => {
+    if (_flyoutCloseTimer) {
+      clearTimeout(_flyoutCloseTimer);
+      _flyoutCloseTimer = null;
+    }
+    if (_sidebarHideTimer) {
+      clearTimeout(_sidebarHideTimer);
+      _sidebarHideTimer = null;
+    }
+  });
+  flyoutEl?.addEventListener("mouseleave", () => {
+    hideSidebarFlyout(false);
+    if (getSidebarMode() === "float") {
+      scheduleCloseFloatingSidebar(150);
+    }
+  });
+
+  // ① ResizeObserver + 滚动监听自动校准滑动指示器
+  navEl?.addEventListener("scroll", () => syncNavIndicator(true), { passive: true });
+  if (typeof ResizeObserver === "function" && navEl) {
+    const ro = new ResizeObserver(() => syncNavIndicator(true));
+    ro.observe(navEl);
+  }
+
+  // ⑤ 右缘拖拽调整宽度（Pointer Capture + 双击恢复默认 208px）
+  if (resizerEl) {
+    resizerEl.addEventListener("dblclick", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      document.documentElement.style.setProperty("--sidebar-w", `${SIDEBAR_DEFAULT_W}px`);
+      try { localStorage.setItem("agcSidebarWidth", String(SIDEBAR_DEFAULT_W)); } catch (_e) {}
+      syncNavIndicator(true);
+      window.dispatchEvent(new Event("resize"));
+      redrawActiveCharts();
+    });
+
+    resizerEl.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 || isSidebarRail()) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      resizerEl.setPointerCapture(ev.pointerId);
+      resizerEl.classList.add("is-dragging");
+      document.body.classList.add("is-resizing-col");
+      const startX = ev.clientX;
+      const startW = getSidebarCurrentWidth();
+
+      const onMove = (mEv) => {
+        const nextW = Math.max(SIDEBAR_MIN_W, Math.min(SIDEBAR_MAX_W, Math.round(startW + (mEv.clientX - startX))));
+        document.documentElement.style.setProperty("--sidebar-w", `${nextW}px`);
+      };
+      const onEnd = () => {
+        resizerEl.removeEventListener("pointermove", onMove);
+        resizerEl.removeEventListener("pointerup", onEnd);
+        resizerEl.removeEventListener("pointercancel", onEnd);
+        resizerEl.classList.remove("is-dragging");
+        document.body.classList.remove("is-resizing-col");
+        const finalW = getSidebarCurrentWidth();
+        try { localStorage.setItem("agcSidebarWidth", String(finalW)); } catch (_e) {}
+        syncNavIndicator(true);
+        window.dispatchEvent(new Event("resize"));
+        redrawActiveCharts();
+      };
+      resizerEl.addEventListener("pointermove", onMove);
+      resizerEl.addEventListener("pointerup", onEnd);
+      resizerEl.addEventListener("pointercancel", onEnd);
+    });
+  }
+
+  // ⑥ 组内拖拽排序（显式握把或 5px 防误触阈值 + 插入指示线 + Alt+↑/↓ 键盘微调）
+  const clearDropHints = () => {
+    document.querySelectorAll(".nav-item-btn.drop-before, .nav-item-btn.drop-after").forEach((el) => {
+      el.classList.remove("drop-before", "drop-after");
+    });
+  };
+
+  document.querySelectorAll(".nav-item-btn[data-nav-page]").forEach((itemBtn) => {
+    // 键盘 Alt + ↑ / ↓ 微调排序
+    itemBtn.addEventListener("keydown", (ev) => {
+      if (!ev.altKey || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) return;
+      const box = itemBtn.parentElement;
+      if (!box) return;
+      ev.preventDefault();
+      if (ev.key === "ArrowUp" && itemBtn.previousElementSibling) {
+        box.insertBefore(itemBtn, itemBtn.previousElementSibling);
+      } else if (ev.key === "ArrowDown" && itemBtn.nextElementSibling) {
+        box.insertBefore(itemBtn.nextElementSibling, itemBtn);
+      } else {
+        return;
+      }
+      itemBtn.focus();
+      persistSidebarOrder();
+      syncNavIndicator(false);
+    });
+
+    // Pointer 拖拽排序（点击握把或按住移动超过 5px 启动）
+    itemBtn.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0 || isSidebarRail()) return;
+      const fromHandle = Boolean(ev.target.closest(".nav-drag-handle"));
+      if (!fromHandle) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+
+      const box = itemBtn.closest(".acc-inner[data-sort-group]");
+      if (!box) return;
+      itemBtn.setPointerCapture(ev.pointerId);
+      const startY = ev.clientY;
+      let dragging = false;
+      let dropTarget = null;
+      let dropPos = "after";
+
+      const onMove = (mEv) => {
+        if (!dragging && Math.abs(mEv.clientY - startY) >= 4) {
+          dragging = true;
+          _navDragSuppressClick = true;
+          itemBtn.classList.add("is-dragging");
+        }
+        if (!dragging) return;
+        clearDropHints();
+        dropTarget = null;
+        const siblings = Array.from(box.querySelectorAll(".nav-item-btn[data-nav-page]")).filter((b) => b !== itemBtn);
+        for (const sib of siblings) {
+          const r = sib.getBoundingClientRect();
+          if (mEv.clientY >= r.top - 4 && mEv.clientY <= r.bottom + 4) {
+            dropTarget = sib;
+            dropPos = mEv.clientY < r.top + r.height / 2 ? "before" : "after";
+            sib.classList.add(dropPos === "before" ? "drop-before" : "drop-after");
+            break;
+          }
+        }
+      };
+
+      const onEnd = () => {
+        itemBtn.removeEventListener("pointermove", onMove);
+        itemBtn.removeEventListener("pointerup", onEnd);
+        itemBtn.removeEventListener("pointercancel", onEnd);
+        itemBtn.classList.remove("is-dragging");
+        clearDropHints();
+        if (dragging && dropTarget && dropTarget.parentElement === box) {
+          if (dropPos === "before") {
+            box.insertBefore(itemBtn, dropTarget);
+          } else {
+            box.insertBefore(itemBtn, dropTarget.nextElementSibling);
+          }
+          persistSidebarOrder();
+          requestAnimationFrame(() => syncNavIndicator(false));
+        }
+        if (dragging) {
+          setTimeout(() => { _navDragSuppressClick = false; }, 60);
+        }
+      };
+
+      itemBtn.addEventListener("pointermove", onMove);
+      itemBtn.addEventListener("pointerup", onEnd);
+      itemBtn.addEventListener("pointercancel", onEnd);
+    });
+  });
+
+  requestAnimationFrame(() => syncNavIndicator(true));
+}
+
+function bindGlobalShellEvents() {
+  bindSidebarAdvancedInteractions();
 
   // 顶栏左侧显隐切换按钮（悬浮/内嵌双模式通用）
   document.getElementById("topbarSidebarBtn")?.addEventListener("click", () => {
@@ -396,8 +868,9 @@ function bindGlobalShellEvents() {
   });
 
   // 导航切换（悬浮模式下选中后自动收起；内嵌模式下保持常驻）
-  document.querySelectorAll(".page-nav button").forEach((btn) => {
+  document.querySelectorAll(".page-nav button[data-nav-page]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (_navDragSuppressClick) return;
       switchPage(btn.dataset.navPage);
       if (getSidebarMode() === "float") {
         scheduleCloseFloatingSidebar(100);
@@ -405,7 +878,7 @@ function bindGlobalShellEvents() {
     });
   });
 
-  // 左边缘感应与离开自动隐藏
+  // 左边缘感应与离开自动隐藏（动态适配拖拽调宽与图标轨浮出层）
   const sidebarEl = document.getElementById("appSidebar");
   const edgeTriggerEl = document.getElementById("sidebarEdgeTrigger");
   edgeTriggerEl?.addEventListener("mouseenter", () => {
@@ -423,17 +896,24 @@ function bindGlobalShellEvents() {
   sidebarEl?.addEventListener("mouseleave", (ev) => {
     if (getSidebarMode() !== "float") return;
     if (ev.clientX <= 4) return;
-    scheduleCloseFloatingSidebar(150);
+    if (ev.relatedTarget && ev.relatedTarget.closest?.("#sidebarFlyout")) return;
+    scheduleCloseFloatingSidebar(160);
   });
   document.addEventListener("mousemove", (ev) => {
     if (getSidebarMode() !== "float") return;
+    if (document.body.classList.contains("is-resizing-col")) return;
     const isOpen = document.documentElement.dataset.sidebarOpen === "true";
     if (!isOpen) {
       if (ev.clientX <= 14 && ev.clientY >= 40 && !document.querySelector("dialog[open]")) {
         openFloatingSidebar();
       }
-    } else if (ev.clientX > 212) {
-      scheduleCloseFloatingSidebar(140);
+    } else {
+      const flyoutEl = document.getElementById("sidebarFlyout");
+      if (flyoutEl && !flyoutEl.hidden && ev.target?.closest?.("#sidebarFlyout")) return;
+      const limitX = getSidebarCurrentWidth() + 18;
+      if (ev.clientX > limitX) {
+        scheduleCloseFloatingSidebar(150);
+      }
     }
   }, { passive: true });
 
@@ -549,7 +1029,10 @@ function bindGlobalShellEvents() {
   });
 
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") closeAllPopMenus();
+    if (ev.key === "Escape") {
+      closeAllPopMenus();
+      hideSidebarFlyout(true);
+    }
   });
 
   const themeSel = document.getElementById("themeSelector");
