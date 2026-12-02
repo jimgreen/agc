@@ -103,6 +103,10 @@ function _recomputeValidation() {
     saveBtn.disabled = DevCfgState.invalidCells.size > 0 || dirtyCnt === 0;
     saveBtn.textContent = dirtyCnt > 0 ? `${t("action.save")} (${dirtyCnt})` : t("action.save");
   }
+  const discardBtn = document.getElementById("devCfgDiscardBtn");
+  if (discardBtn) {
+    discardBtn.hidden = DevCfgState.dirtyKeys.size === 0;
+  }
 }
 
 async function refreshDeviceConfigsPage(preserveDrafts = true) {
@@ -149,11 +153,13 @@ async function refreshDeviceConfigsLiveOnly() {
       const cNowEl = document.querySelector(`[data-live-cnow="${CSS.escape(key)}"]`);
       if (cNowEl) cNowEl.textContent = it.curve_now_kw !== null && it.curve_now_kw !== undefined ? fmtNum(it.curve_now_kw, 1) : "—";
     });
-    if (DevCfgState.curve) {
+    if (DevCfgState.curve && !DevCfgState.curveDragging) {
       const selItem = DevCfgState.items.find((it) => devCfgKey(it) === DevCfgState.selectedKey);
-      if (selItem) DevCfgState.curve.current_kw = selItem.current_kw;
+      const nextCurKw = selItem ? selItem.current_kw : DevCfgState.curve.current_kw;
+      const changed = nextCurKw !== DevCfgState.curve.current_kw || DevCfgState.currentSlotIndex !== DevCfgState.curve.current_slot_index;
+      DevCfgState.curve.current_kw = nextCurKw;
       DevCfgState.curve.current_slot_index = DevCfgState.currentSlotIndex;
-      drawDeviceCurveCanvas();
+      if (changed) drawDeviceCurveCanvas();
     }
   } catch (_e) {}
 }
@@ -310,8 +316,8 @@ function renderDeviceConfigsTable() {
     th.addEventListener("click", () => {
       const f = th.dataset.dcSort;
       if (DevCfgState.sortField === f) {
-        if (!DevCfgState.sortAsc) DevCfgState.sortField = "";
-        else DevCfgState.sortAsc = false;
+        if (!DevCfgState.sortAsc) DevCfgState.sortAsc = true;
+        else DevCfgState.sortField = "";
       } else {
         DevCfgState.sortField = f;
         DevCfgState.sortAsc = false;
@@ -379,6 +385,15 @@ async function selectDeviceForCurve(key) {
   if (!key) return;
   const item = DevCfgState.items.find((it) => devCfgKey(it) === key);
   if (!item) return;
+  if (DevCfgState.curveDirty && DevCfgState.selectedKey && DevCfgState.selectedKey !== key) {
+    const ok = await confirmDanger({
+      title: t("devcfg.unsavedCurveTitle"),
+      target: DevCfgState.curve?.dev_name || DevCfgState.selectedKey,
+      message: t("devcfg.unsavedCurveMsg"),
+      confirmText: t("devcfg.discardDraft")
+    });
+    if (!ok) return;
+  }
   DevCfgState.selectedKey = key;
   document.querySelectorAll("#devCfgTableWrap tr[data-devcfg-row]").forEach((tr) => {
     tr.classList.toggle("is-selected", tr.dataset.devcfgRow === key);
@@ -601,10 +616,14 @@ function drawDeviceCurveCanvas() {
   const w = Math.max(240, Math.floor(rect.width));
   const h = Math.max(170, Math.floor(rect.height));
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.floor(w * dpr);
-  canvas.height = Math.floor(h * dpr);
-  canvas.style.width = `${w}px`;
-  canvas.style.height = `${h}px`;
+  const targetW = Math.floor(w * dpr);
+  const targetH = Math.floor(h * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
+  }
 
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -699,23 +718,40 @@ function drawDeviceCurveCanvas() {
     drawLimitLine(c.current_kw, pal.ok, `NOW ${fmtNum(c.current_kw, 1)}`, "center");
   }
 
-  // 96 点预设曲线折线/阶梯 + 柔和面积填充
+  // 96 点预设曲线折线/阶梯 + 12%->0% 柔和面积渐变填充
   const isStep = (c.curve_interp || "step") === "step";
   const accent = pal.accent || pal.colors[0];
   ctx.save();
-  ctx.beginPath();
-  for (let i = 0; i < 96; i++) {
-    const x = xOf(i);
-    const y = yOf(vals[i]);
-    if (i === 0) {
-      ctx.moveTo(x, y);
-    } else if (isStep) {
-      ctx.lineTo(x, yOf(vals[i - 1]));
-      ctx.lineTo(x, y);
-    } else {
-      ctx.lineTo(x, y);
+  const traceCurvePath = () => {
+    for (let i = 0; i < 96; i++) {
+      const x = xOf(i);
+      const y = yOf(vals[i]);
+      if (i === 0) {
+        ctx.moveTo(x, y);
+      } else if (isStep) {
+        ctx.lineTo(x, yOf(vals[i - 1]));
+        ctx.lineTo(x, y);
+      } else {
+        ctx.lineTo(x, y);
+      }
     }
-  }
+  };
+  const baseLineY = Math.min(h - padB, Math.max(padT, yOf(Math.max(minY, 0))));
+  ctx.save();
+  ctx.beginPath();
+  traceCurvePath();
+  ctx.lineTo(xOf(95), baseLineY);
+  ctx.lineTo(xOf(0), baseLineY);
+  ctx.closePath();
+  const areaGrad = ctx.createLinearGradient(0, padT, 0, h - padB);
+  areaGrad.addColorStop(0, typeof colorWithAlpha === "function" ? colorWithAlpha(accent, 0.14) : accent);
+  areaGrad.addColorStop(1, typeof colorWithAlpha === "function" ? colorWithAlpha(accent, 0.0) : "transparent");
+  ctx.fillStyle = areaGrad;
+  ctx.fill();
+  ctx.restore();
+
+  ctx.beginPath();
+  traceCurvePath();
   ctx.strokeStyle = accent;
   ctx.lineWidth = DevCfgState.curveDragging ? 2.5 : 2;
   ctx.stroke();
@@ -815,6 +851,10 @@ function renderDeviceCurveGrid() {
     </table>`;
 
   wrap.querySelectorAll("input[data-curve-idx]").forEach((inp) => {
+    let pushedUndoForFocus = false;
+    inp.addEventListener("focus", () => {
+      pushedUndoForFocus = false;
+    });
     inp.addEventListener("input", () => {
       const idx = Number(inp.dataset.curveIdx);
       const raw = inp.value.trim();
@@ -828,6 +868,10 @@ function renderDeviceCurveGrid() {
         return;
       }
       if (td) td.classList.remove("is-invalid");
+      if (!pushedUndoForFocus) {
+        _pushCurveUndoSnapshot();
+        pushedUndoForFocus = true;
+      }
       DevCfgState.curve.points[idx] = Math.round(val * 1000) / 1000;
       DevCfgState.curveDirty = true;
       renderDeviceCurveHeader();
@@ -1127,6 +1171,22 @@ function bindDeviceConfigEvents() {
   });
 
   document.getElementById("devCfgSaveBtn")?.addEventListener("click", saveDirtyDeviceConfigs);
+  document.getElementById("devCfgDiscardBtn")?.addEventListener("click", () => {
+    DevCfgState.drafts = {};
+    DevCfgState.dirtyKeys.clear();
+    DevCfgState.invalidCells.clear();
+    if (DevCfgState.selectedKey && DevCfgState.curve) {
+      const selItem = DevCfgState.items.find((it) => devCfgKey(it) === DevCfgState.selectedKey);
+      if (selItem) {
+        DevCfgState.curve.effective_min = selItem.p_min ?? selItem.default_min;
+        DevCfgState.curve.effective_max = selItem.p_max ?? selItem.default_max;
+        renderDeviceCurveHeader();
+        drawDeviceCurveCanvas();
+      }
+    }
+    renderDeviceConfigsToolbar();
+    renderDeviceConfigsTable();
+  });
 
   // 整站配置方案导出/导入（JSON 整包：全部设备参数 + 96 点预设曲线）
   document.getElementById("dcBatchApplyParamsBtn")?.addEventListener("click", () => {

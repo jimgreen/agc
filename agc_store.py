@@ -14,9 +14,10 @@ import math
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from agc_datasources import DEFAULT_AGC_DB
 from agc_schema import open_realtime_database
@@ -67,6 +68,14 @@ def _finite_or_zero(value: Any) -> float:
     return num if num is not None else 0.0
 
 
+def _pick_first_finite(*values: Any) -> Optional[float]:
+    for v in values:
+        fv = _finite_or_none(v)
+        if fv is not None:
+            return fv
+    return None
+
+
 def enrich_strategy_command_meta(raw: Mapping[str, Any], available_kw: Optional[float] = None) -> Dict[str, Any]:
     """从引擎原始行字典提取单设备有效功率包络 [env_min_kw, env_max_kw] 与精炼受限原因微章。"""
     cat = str(raw.get("category") or "")
@@ -77,17 +86,17 @@ def enrich_strategy_command_meta(raw: Mapping[str, Any], available_kw: Optional[
 
     if tech in {"wind", "pv"}:
         phys_lo = 0.0
-        phys_hi = _finite_or_none(raw.get("capacityKw")) or available_kw
+        phys_hi = _pick_first_finite(raw.get("capacityKw"), available_kw)
     elif "柴" in cat:
         phys_lo = _finite_or_none(raw.get("minKw"))
-        phys_hi = _finite_or_none(raw.get("capacityKw")) or available_kw
+        phys_hi = _pick_first_finite(raw.get("capacityKw"), available_kw)
     elif tech == "storage" or role in {"grid_following", "balance"}:
         ch = _finite_or_none(raw.get("chargePower"))
         dis = _finite_or_none(raw.get("dischargePower"))
         phys_lo = -abs(ch) if ch is not None else None
         phys_hi = abs(dis) if dis is not None else None
     elif "变流" in cat:
-        tcap = _finite_or_none(raw.get("transferCapacityKw")) or _finite_or_none(raw.get("capacityKw"))
+        tcap = _pick_first_finite(raw.get("transferCapacityKw"), raw.get("capacityKw"))
         phys_lo = _finite_or_none(raw.get("signedMinTargetKw"))
         phys_hi = _finite_or_none(raw.get("signedMaxTargetKw"))
         if phys_lo is None and tcap is not None:
@@ -96,7 +105,7 @@ def enrich_strategy_command_meta(raw: Mapping[str, Any], available_kw: Optional[
             phys_hi = abs(tcap)
     elif "氢" in cat:
         phys_lo = 0.0
-        phys_hi = _finite_or_none(raw.get("availableKw")) or available_kw
+        phys_hi = _pick_first_finite(raw.get("availableKw"), available_kw)
 
     cfg_lo = _finite_or_none(raw.get("configMinKw"))
     cfg_hi = _finite_or_none(raw.get("configMaxKw"))
@@ -138,9 +147,45 @@ class AGCRealtimeStore:
     def __init__(self, path: str | Path = DEFAULT_AGC_DB) -> None:
         self.lock = threading.RLock()
         self.path, self.conn = open_realtime_database(Path(path))
+        self._known_log_types: set[str] = {
+            "agc_control",
+            "backend",
+            "channel_guard",
+            "command_ack",
+            "environment",
+            "maintenance",
+            "manual_command",
+            "parameters",
+            "system",
+        }
+
+    @contextmanager
+    def _write_tx(self) -> Iterator[None]:
+        """线程安全且防残留锁死的写事务保护：自动清理悬挂事务并在异常时严格回滚。"""
+        with self.lock:
+            if self.conn.in_transaction:
+                try:
+                    self.conn.rollback()
+                except sqlite3.Error:
+                    pass
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+                yield
+                self.conn.commit()
+            except BaseException:
+                try:
+                    self.conn.rollback()
+                except sqlite3.Error:
+                    pass
+                raise
 
     def close(self) -> None:
         with self.lock:
+            if self.conn.in_transaction:
+                try:
+                    self.conn.rollback()
+                except sqlite3.Error:
+                    pass
             self.conn.close()
 
     # ------------------------------------------------------------------
@@ -163,7 +208,7 @@ class AGCRealtimeStore:
     def set_setting(self, key: str, value: Any) -> str:
         now = _now_iso()
         encoded = json.dumps(value, ensure_ascii=False)
-        with self.lock:
+        with self._write_tx():
             self.conn.execute(
                 """INSERT INTO agc_control_settings(setting_key, value_json, updated_at)
                    VALUES (?, ?, ?)
@@ -172,7 +217,6 @@ class AGCRealtimeStore:
                      updated_at=excluded.updated_at""",
                 (str(key), encoded, now),
             )
-            self.conn.commit()
         return now
 
     def get_all_settings(self) -> Dict[str, Any]:
@@ -278,9 +322,10 @@ class AGCRealtimeStore:
         epoch_ms: Optional[int] = None,
     ) -> int:
         """在单个 SQLite 事务中原子写入策略快照、设备策略明细与趋势曲线点。"""
-        recorded_at = _now_iso()
-        time_label = _now_hms()
         ts_ms = int(epoch_ms if epoch_ms is not None else round(time.time() * 1000))
+        dt_from_ms = datetime.fromtimestamp(ts_ms / 1000.0)
+        recorded_at = dt_from_ms.isoformat(timespec="seconds")
+        time_label = dt_from_ms.strftime("%H:%M:%S")
         metrics = plan.get("metrics") if isinstance(plan.get("metrics"), Mapping) else {}
         dq = plan.get("dataQuality") if isinstance(plan.get("dataQuality"), Mapping) else {}
         command_rows = list(plan.get("commandRows") or [])
@@ -306,9 +351,8 @@ class AGCRealtimeStore:
                 f"第 {{cycle}} 周期｜{dq.get('status', 'ok')}｜策略 {len(command_rows)} 条（变动 {changed_count} 条）"
             )
 
-        with self.lock:
-            self.conn.execute("BEGIN IMMEDIATE")
-            try:
+        with self._write_tx():
+            if True:
                 row = self.conn.execute(
                     "SELECT COALESCE(MAX(cycle), 0) AS c FROM agc_strategy_snapshots"
                 ).fetchone()
@@ -524,12 +568,7 @@ class AGCRealtimeStore:
                         _finite_or_none(environment.get("solar_irradiance")),
                     ),
                 )
-
-                self.conn.commit()
                 return cycle
-            except BaseException:
-                self.conn.rollback()
-                raise
 
     # ------------------------------------------------------------------
     # 日志与指令审计写入
@@ -546,13 +585,12 @@ class AGCRealtimeStore:
         detail: str = "",
     ) -> int:
         now = _now_iso()
-        with self.lock:
+        with self._write_tx():
             cur = self.conn.execute(
                 """INSERT INTO agc_control_logs(logged_at, level, event_type, cycle, subject, summary, detail)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (now, str(level), str(event_type), int(cycle), str(subject), str(summary), str(detail)),
             )
-            self.conn.commit()
             return int(cur.lastrowid or 0)
 
     def append_runtime_log(
@@ -565,13 +603,14 @@ class AGCRealtimeStore:
         summary: str = "",
     ) -> int:
         now = _now_iso()
-        with self.lock:
+        ltype = str(log_type or "system")
+        with self._write_tx():
+            self._known_log_types.add(ltype)
             cur = self.conn.execute(
                 """INSERT INTO agc_runtime_logs(logged_at, level, log_type, target, result, summary)
                    VALUES (?, ?, ?, ?, ?, ?)""",
-                (now, str(level), str(log_type), str(target), str(result), str(summary)),
+                (now, str(level), ltype, str(target), str(result), str(summary)),
             )
-            self.conn.commit()
             return int(cur.lastrowid or 0)
 
     def append_command_records(self, records: Sequence[Mapping[str, Any]]) -> List[int]:
@@ -580,7 +619,7 @@ class AGCRealtimeStore:
         now = _now_iso()
         now_ms = int(round(time.time() * 1000))
         inserted_ids: List[int] = []
-        with self.lock:
+        with self._write_tx():
             for r in records:
                 cur = self.conn.execute(
                     """INSERT INTO agc_command_records(
@@ -606,7 +645,6 @@ class AGCRealtimeStore:
                     ),
                 )
                 inserted_ids.append(int(cur.lastrowid or 0))
-            self.conn.commit()
         return inserted_ids
 
     def update_command_record_status(
@@ -619,12 +657,11 @@ class AGCRealtimeStore:
         """供独立回执监听线程异步回填指令审计终态（如 pending -> dispatched/failed/timeout）。"""
         if int(record_id or 0) <= 0:
             return
-        with self.lock:
+        with self._write_tx():
             self.conn.execute(
                 "UPDATE agc_command_records SET status = ?, message = ? WHERE id = ?",
                 (str(status), str(message), int(record_id)),
             )
-            self.conn.commit()
 
     def update_strategy_command_dispatch_status(
         self,
@@ -639,7 +676,7 @@ class AGCRealtimeStore:
         """同步回填指定周期策略表内对应设备的下发回执状态与快照成功计数。"""
         if int(cycle or 0) <= 0:
             return
-        with self.lock:
+        with self._write_tx():
             self.conn.execute(
                 """UPDATE agc_strategy_commands
                    SET dispatch_status = ?, dispatch_message = ?
@@ -663,7 +700,6 @@ class AGCRealtimeStore:
                 "UPDATE agc_strategy_snapshots SET dispatched_count = ? WHERE cycle = ?",
                 (ok_cnt, int(cycle)),
             )
-            self.conn.commit()
 
     # ------------------------------------------------------------------
     # 查询接口（面向 Web HMI 曲线、日志、历史策略、指令追踪）
@@ -812,7 +848,7 @@ class AGCRealtimeStore:
         keyword: str = "",
     ) -> Dict[str, Any]:
         page = max(1, int(page))
-        page_size = max(5, min(200, int(page_size)))
+        page_size = max(5, min(2000, int(page_size)))
         clauses: List[str] = []
         params: List[Any] = []
         if level and level != "all":
@@ -852,7 +888,7 @@ class AGCRealtimeStore:
         keyword: str = "",
     ) -> Dict[str, Any]:
         page = max(1, int(page))
-        page_size = max(5, min(200, int(page_size)))
+        page_size = max(5, min(2000, int(page_size)))
         clauses: List[str] = []
         params: List[Any] = []
         if log_type and log_type != "all":
@@ -871,12 +907,7 @@ class AGCRealtimeStore:
                     f"SELECT COUNT(*) AS c FROM agc_runtime_logs{where_sql}", params
                 ).fetchone()["c"]
             )
-            types = [
-                str(r["log_type"])
-                for r in self.conn.execute(
-                    "SELECT DISTINCT log_type FROM agc_runtime_logs ORDER BY log_type"
-                ).fetchall()
-            ]
+            types = sorted(self._known_log_types)
             offset = (page - 1) * page_size
             rows = self.conn.execute(
                 f"SELECT * FROM agc_runtime_logs{where_sql} ORDER BY seq DESC LIMIT ? OFFSET ?",
@@ -892,15 +923,13 @@ class AGCRealtimeStore:
         }
 
     def clear_runtime_logs(self) -> int:
-        with self.lock:
+        with self._write_tx():
             cur = self.conn.execute("DELETE FROM agc_runtime_logs")
-            self.conn.commit()
             return int(cur.rowcount or 0)
 
     def clear_control_logs(self) -> int:
-        with self.lock:
+        with self._write_tx():
             cur = self.conn.execute("DELETE FROM agc_control_logs")
-            self.conn.commit()
             return int(cur.rowcount or 0)
 
     def query_command_records(
@@ -1036,29 +1065,23 @@ class AGCRealtimeStore:
                 interp = "step"
             normalized.append((d_type, d_name, s_type, state, p_min, p_max, step, float(dead), interp, now))
 
-        with self.lock:
-            self.conn.execute("BEGIN IMMEDIATE")
-            try:
-                self.conn.executemany(
-                    """INSERT INTO agc_device_configs(
-                           dev_type, dev_name, set_type, control_state,
-                           p_min, p_max, control_step, control_deadband,
-                           curve_interp, updated_at
-                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(dev_type, dev_name, set_type) DO UPDATE SET
-                           control_state=excluded.control_state,
-                           p_min=excluded.p_min,
-                           p_max=excluded.p_max,
-                           control_step=excluded.control_step,
-                           control_deadband=excluded.control_deadband,
-                           curve_interp=excluded.curve_interp,
-                           updated_at=excluded.updated_at""",
-                    normalized,
-                )
-                self.conn.commit()
-            except Exception:
-                self.conn.rollback()
-                raise
+        with self._write_tx():
+            self.conn.executemany(
+                """INSERT INTO agc_device_configs(
+                       dev_type, dev_name, set_type, control_state,
+                       p_min, p_max, control_step, control_deadband,
+                       curve_interp, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(dev_type, dev_name, set_type) DO UPDATE SET
+                       control_state=excluded.control_state,
+                       p_min=excluded.p_min,
+                       p_max=excluded.p_max,
+                       control_step=excluded.control_step,
+                       control_deadband=excluded.control_deadband,
+                       curve_interp=excluded.curve_interp,
+                       updated_at=excluded.updated_at""",
+                normalized,
+            )
         return len(normalized), now
 
     def reset_device_configs(
@@ -1070,28 +1093,22 @@ class AGCRealtimeStore:
         reset_curves: bool = False,
     ) -> int:
         """恢复单个或全部设备的控制配置为系统默认状态。"""
-        with self.lock:
-            self.conn.execute("BEGIN IMMEDIATE")
-            try:
-                if dev_type and dev_name and set_type:
-                    cur = self.conn.execute(
-                        "DELETE FROM agc_device_configs WHERE dev_type=? AND dev_name=? AND set_type=?",
+        with self._write_tx():
+            if dev_type and dev_name and set_type:
+                cur = self.conn.execute(
+                    "DELETE FROM agc_device_configs WHERE dev_type=? AND dev_name=? AND set_type=?",
+                    (dev_type, dev_name, set_type),
+                )
+                if reset_curves:
+                    self.conn.execute(
+                        "DELETE FROM agc_device_curves WHERE dev_type=? AND dev_name=? AND set_type=?",
                         (dev_type, dev_name, set_type),
                     )
-                    if reset_curves:
-                        self.conn.execute(
-                            "DELETE FROM agc_device_curves WHERE dev_type=? AND dev_name=? AND set_type=?",
-                            (dev_type, dev_name, set_type),
-                        )
-                else:
-                    cur = self.conn.execute("DELETE FROM agc_device_configs")
-                    if reset_curves:
-                        self.conn.execute("DELETE FROM agc_device_curves")
-                self.conn.commit()
-                return int(cur.rowcount or 0)
-            except Exception:
-                self.conn.rollback()
-                raise
+            else:
+                cur = self.conn.execute("DELETE FROM agc_device_configs")
+                if reset_curves:
+                    self.conn.execute("DELETE FROM agc_device_curves")
+            return int(cur.rowcount or 0)
 
     def load_device_curve(
         self,
@@ -1165,35 +1182,29 @@ class AGCRealtimeStore:
             (d_type, d_name, s_type, i, i * 15, cleaned[i], now)
             for i in range(96)
         ]
-        with self.lock:
-            self.conn.execute("BEGIN IMMEDIATE")
-            try:
-                self.conn.executemany(
-                    """INSERT INTO agc_device_curves(
-                           dev_type, dev_name, set_type, point_index, minute_of_day, target_value, updated_at
-                       ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(dev_type, dev_name, set_type, point_index) DO UPDATE SET
-                           minute_of_day=excluded.minute_of_day,
-                           target_value=excluded.target_value,
+        with self._write_tx():
+            self.conn.executemany(
+                """INSERT INTO agc_device_curves(
+                       dev_type, dev_name, set_type, point_index, minute_of_day, target_value, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(dev_type, dev_name, set_type, point_index) DO UPDATE SET
+                       minute_of_day=excluded.minute_of_day,
+                       target_value=excluded.target_value,
+                       updated_at=excluded.updated_at""",
+                rows_to_write,
+            )
+            if curve_interp in {"step", "linear"}:
+                self.conn.execute(
+                    """INSERT INTO agc_device_configs(
+                           dev_type, dev_name, set_type, control_state,
+                           p_min, p_max, control_step, control_deadband,
+                           curve_interp, updated_at
+                       ) VALUES (?, ?, ?, 'closed', NULL, NULL, NULL, 0, ?, ?)
+                       ON CONFLICT(dev_type, dev_name, set_type) DO UPDATE SET
+                           curve_interp=excluded.curve_interp,
                            updated_at=excluded.updated_at""",
-                    rows_to_write,
+                    (d_type, d_name, s_type, curve_interp, now),
                 )
-                if curve_interp in {"step", "linear"}:
-                    self.conn.execute(
-                        """INSERT INTO agc_device_configs(
-                               dev_type, dev_name, set_type, control_state,
-                               p_min, p_max, control_step, control_deadband,
-                               curve_interp, updated_at
-                           ) VALUES (?, ?, ?, 'closed', NULL, NULL, NULL, 0, ?, ?)
-                           ON CONFLICT(dev_type, dev_name, set_type) DO UPDATE SET
-                               curve_interp=excluded.curve_interp,
-                               updated_at=excluded.updated_at""",
-                        (d_type, d_name, s_type, curve_interp, now),
-                    )
-                self.conn.commit()
-            except Exception:
-                self.conn.rollback()
-                raise
         return now
 
     # ------------------------------------------------------------------
@@ -1251,9 +1262,8 @@ class AGCRealtimeStore:
         cutoff_ms = int(round(cutoff_ts * 1000))
         deleted: Dict[str, int] = {}
 
-        with self.lock:
-            self.conn.execute("BEGIN IMMEDIATE")
-            try:
+        with self._write_tx():
+            if True:
                 # 1. 计算周期裁剪边界
                 row = self.conn.execute(
                     "SELECT COALESCE(MAX(cycle), 0) AS max_c FROM agc_strategy_snapshots"
@@ -1324,7 +1334,6 @@ class AGCRealtimeStore:
                 ).rowcount
                 c6 = int(c6 or 0) + int(c6_cap or 0)
 
-                self.conn.commit()
                 deleted = {
                     "strategy_commands": int(c1 or 0),
                     "strategy_snapshots": int(c2 or 0),
@@ -1333,7 +1342,4 @@ class AGCRealtimeStore:
                     "control_logs": int(c5 or 0),
                     "runtime_logs": int(c6 or 0),
                 }
-            except Exception:
-                self.conn.rollback()
-                raise
         return deleted

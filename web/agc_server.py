@@ -15,10 +15,11 @@ import os
 import re
 import socket
 import sys
+import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, quote, urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -57,8 +58,24 @@ def _parse_int(qs: Dict[str, list[str]], key: str, default: int) -> int:
         return default
     try:
         return int(float(raw))
-    except ValueError:
+    except (ValueError, OverflowError):
         return default
+
+
+def _parse_opt_int(qs: Dict[str, list[str]], key: str) -> Optional[int]:
+    raw = (qs.get(key) or [""])[0].strip()
+    if not raw:
+        return None
+    try:
+        return int(float(raw))
+    except (ValueError, OverflowError) as exc:
+        raise ValueError(f"无效的整型查询参数 {key}: {raw!r}") from exc
+
+
+_STATIC_CACHE_LOCK = threading.Lock()
+_STATIC_BYTE_CACHE: Dict[str, Tuple[str, bytes, bytes]] = {}
+_MANUAL_HTML_CACHE: Tuple[int, bytes, bytes] = (0, b"", b"")
+_CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
 def _parse_bool(qs: Dict[str, list[str]], key: str, default: bool = False) -> bool:
@@ -100,6 +117,20 @@ def _build_standalone_manual_html(manual_dir: Path) -> bytes:
     return html.encode("utf-8")
 
 
+def _get_cached_standalone_manual_html(manual_dir: Path) -> Tuple[bytes, bytes]:
+    global _MANUAL_HTML_CACHE
+    index_path = manual_dir / "index.html"
+    mtime = index_path.stat().st_mtime_ns
+    with _STATIC_CACHE_LOCK:
+        if _MANUAL_HTML_CACHE[0] == mtime and _MANUAL_HTML_CACHE[1]:
+            return _MANUAL_HTML_CACHE[1], _MANUAL_HTML_CACHE[2]
+    raw = _build_standalone_manual_html(manual_dir)
+    gz = gzip.compress(raw, compresslevel=5)
+    with _STATIC_CACHE_LOCK:
+        _MANUAL_HTML_CACHE = (mtime, raw, gz)
+    return raw, gz
+
+
 def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
     resolved_static = static_dir.resolve()
 
@@ -118,30 +149,38 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
             cache_control: str = "no-store",
             etag: Optional[str] = None,
             content_disposition: Optional[str] = None,
+            prebuilt_gzip: Optional[bytes] = None,
         ) -> None:
             accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
             use_gzip = len(body) >= 512 and "gzip" in accept_enc and not content_type.startswith("application/pdf")
-            out = gzip.compress(body, compresslevel=5) if use_gzip else body
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            if content_disposition:
-                self.send_header("Content-Disposition", content_disposition)
-            if use_gzip:
-                self.send_header("Content-Encoding", "gzip")
-                self.send_header("Vary", "Accept-Encoding")
-            if etag:
-                self.send_header("ETag", etag)
-            self.send_header("Content-Length", str(len(out)))
-            self.send_header("Cache-Control", cache_control)
-            self.end_headers()
-            self.wfile.write(out)
+            out = (prebuilt_gzip if prebuilt_gzip is not None else gzip.compress(body, compresslevel=5)) if use_gzip else body
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                if content_disposition:
+                    self.send_header("Content-Disposition", content_disposition)
+                if use_gzip:
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Vary", "Accept-Encoding")
+                if etag:
+                    self.send_header("ETag", etag)
+                self.send_header("Content-Length", str(len(out)))
+                self.send_header("Cache-Control", cache_control)
+                self.end_headers()
+                self.wfile.write(out)
+            except _CLIENT_DISCONNECT_ERRORS:
+                return
 
         def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
             raw = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
             self._send_bytes(status, raw, "application/json; charset=utf-8")
 
         def _read_json_body(self) -> Dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw_len = (self.headers.get("Content-Length") or "0").strip()
+            try:
+                length = int(raw_len or "0")
+            except ValueError as exc:
+                raise ValueError(f"无效的 Content-Length: {raw_len!r}") from exc
             if length <= 0:
                 return {}
             if length > 5_000_000:
@@ -149,7 +188,10 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
             raw = self.rfile.read(length)
             if not raw:
                 return {}
-            parsed = json.loads(raw.decode("utf-8"))
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"JSON 格式错误: {exc}") from exc
             if not isinstance(parsed, dict):
                 raise ValueError("JSON 请求体必须为对象")
             return parsed
@@ -180,12 +222,40 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
             etag = f'W/"{st.st_mtime_ns:x}-{st.st_size:x}"'
             inm = (self.headers.get("If-None-Match") or "").strip()
             if inm and inm == etag:
-                self.send_response(HTTPStatus.NOT_MODIFIED)
-                self.send_header("ETag", etag)
-                self.send_header("Cache-Control", "no-cache")
-                self.end_headers()
+                try:
+                    self.send_response(HTTPStatus.NOT_MODIFIED)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                except _CLIENT_DISCONNECT_ERRORS:
+                    pass
                 return
-            self._send_bytes(HTTPStatus.OK, candidate.read_bytes(), ctype, cache_control="no-cache", etag=etag)
+            cache_key = str(candidate)
+            raw_bytes: Optional[bytes] = None
+            gz_bytes: Optional[bytes] = None
+            cacheable = st.st_size <= 4_000_000 and not ctype.startswith("application/pdf")
+            if cacheable:
+                with _STATIC_CACHE_LOCK:
+                    hit = _STATIC_BYTE_CACHE.get(cache_key)
+                    if hit is not None and hit[0] == etag:
+                        raw_bytes, gz_bytes = hit[1], hit[2]
+                if raw_bytes is None:
+                    raw_bytes = candidate.read_bytes()
+                    gz_bytes = gzip.compress(raw_bytes, compresslevel=5) if len(raw_bytes) >= 512 else raw_bytes
+                    with _STATIC_CACHE_LOCK:
+                        if len(_STATIC_BYTE_CACHE) > 128:
+                            _STATIC_BYTE_CACHE.clear()
+                        _STATIC_BYTE_CACHE[cache_key] = (etag, raw_bytes, gz_bytes)
+            else:
+                raw_bytes = candidate.read_bytes()
+            self._send_bytes(
+                HTTPStatus.OK,
+                raw_bytes,
+                ctype,
+                cache_control="no-cache",
+                etag=etag,
+                prebuilt_gzip=gz_bytes if (cacheable and len(raw_bytes) >= 512) else None,
+            )
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
@@ -205,6 +275,8 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                             "agc_db": str(service.store.path),
                             "auto_enabled": service.auto_enabled,
                             "loop_mode": service.loop_mode,
+                            "worker_alive": bool(service._worker_thread is not None and service._worker_thread.is_alive()),
+                            "ack_watcher_alive": bool(service._ack_watcher_thread is not None and service._ack_watcher_thread.is_alive()),
                         }
                     )
                     return
@@ -212,10 +284,8 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                 if path == "/api/snapshot":
                     include_static = _parse_bool(qs, "static", False)
                     lite = _parse_bool(qs, "lite", False)
-                    raw_since = (qs.get("since_cycle") or [""])[0].strip()
-                    raw_rev = (qs.get("since_rev") or [""])[0].strip()
-                    since_cycle = int(raw_since) if raw_since.lstrip("-").isdigit() else None
-                    since_rev = int(raw_rev) if raw_rev.lstrip("-").isdigit() else None
+                    since_cycle = _parse_opt_int(qs, "since_cycle")
+                    since_rev = _parse_opt_int(qs, "since_rev")
                     self._send_json(
                         service.get_snapshot_payload(
                             include_static=include_static,
@@ -231,11 +301,35 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                     if not svg:
                         self._send_json({"error": "未找到可用的 SVG 接线图文件"}, HTTPStatus.NOT_FOUND)
                         return
+                    sig = f'W/"svg-{service.adapter._svg_signature or len(svg)}"'
+                    inm = (self.headers.get("If-None-Match") or "").strip()
+                    if inm and inm == sig:
+                        try:
+                            self.send_response(HTTPStatus.NOT_MODIFIED)
+                            self.send_header("ETag", sig)
+                            self.send_header("Cache-Control", "no-cache")
+                            self.end_headers()
+                        except _CLIENT_DISCONNECT_ERRORS:
+                            pass
+                        return
+                    cache_key = "__diagram_svg__"
+                    raw_svg = gz_svg = None
+                    with _STATIC_CACHE_LOCK:
+                        hit = _STATIC_BYTE_CACHE.get(cache_key)
+                        if hit is not None and hit[0] == sig:
+                            raw_svg, gz_svg = hit[1], hit[2]
+                    if raw_svg is None:
+                        raw_svg = svg.encode("utf-8")
+                        gz_svg = gzip.compress(raw_svg, compresslevel=5)
+                        with _STATIC_CACHE_LOCK:
+                            _STATIC_BYTE_CACHE[cache_key] = (sig, raw_svg, gz_svg)
                     self._send_bytes(
                         HTTPStatus.OK,
-                        svg.encode("utf-8"),
+                        raw_svg,
                         "image/svg+xml; charset=utf-8",
                         cache_control="no-cache",
+                        etag=sig,
+                        prebuilt_gzip=gz_svg,
                     )
                     return
 
@@ -292,10 +386,13 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                     return
 
                 if path == "/api/agc/strategy":
-                    raw_cycle = (qs.get("cycle") or [""])[0].strip()
-                    cycle_no = int(float(raw_cycle)) if raw_cycle else None
+                    cycle_no = _parse_opt_int(qs, "cycle")
                     res = service.get_strategy_cycle_payload(cycle_no)
                     self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.NOT_FOUND)
+                    return
+
+                if path == "/api/agc/compare":
+                    self._send_json(service.compare_control_scenarios())
                     return
 
                 if path == "/api/agc/device-tracking":
@@ -320,14 +417,24 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                     return
 
                 if path == "/api/agc/presets":
-                    self._send_json({"presets": STRATEGY_PRESETS})
+                    from agc_engine import RenewableControlSettings as _RCS
+                    from agc_service import _settings_to_dict as _s2d
+                    _def_d = _s2d(_RCS())
+                    self._send_json(
+                        {
+                            "presets": STRATEGY_PRESETS,
+                            "default_derating": {
+                                "storage_charge_derating_curve": _def_d.get("storage_charge_derating_curve", []),
+                                "storage_discharge_derating_curve": _def_d.get("storage_discharge_derating_curve", []),
+                            },
+                        }
+                    )
                     return
 
                 if path == "/api/agc/trend":
                     window = _parse_int(qs, "window", 60)
                     limit = _parse_int(qs, "limit", 600)
-                    raw_end = (qs.get("end_epoch_ms") or [""])[0].strip()
-                    end_ms = int(float(raw_end)) if raw_end else None
+                    end_ms = _parse_opt_int(qs, "end_epoch_ms")
                     self._send_json(
                         service.store.query_trend(
                             window_minutes=window,
@@ -397,7 +504,7 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                         if not (manual_dir / "index.html").is_file():
                             self._send_json({"ok": False, "error": "软件说明书尚未生成"}, HTTPStatus.NOT_FOUND)
                             return
-                        standalone = _build_standalone_manual_html(manual_dir)
+                        standalone, standalone_gz = _get_cached_standalone_manual_html(manual_dir)
                         cn_name = quote("秦岭微电网AGC控制系统软件说明书.html")
                         disp = f'attachment; filename="qinling-agc-manual.html"; filename*=UTF-8\'\'{cn_name}'
                         self._send_bytes(
@@ -406,6 +513,7 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                             "text/html; charset=utf-8",
                             cache_control="no-cache",
                             content_disposition=disp,
+                            prebuilt_gzip=standalone_gz,
                         )
                         return
                     if fmt == "pdf":
@@ -427,6 +535,10 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                     return
 
                 self._serve_static(path)
+            except _CLIENT_DISCONNECT_ERRORS:
+                return
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
@@ -465,9 +577,7 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                         )
                         return
                     if action == "reload_model":
-                        service.adapter.reload_static()
-                        service.refresh_telemetry()
-                        self._send_json({"ok": True, "control": service.get_agc_control_payload()})
+                        self._send_json({"ok": True, "control": service.reload_model()})
                         return
                     self._send_json({"ok": False, "error": f"不支持的控制动作: {action}"}, HTTPStatus.BAD_REQUEST)
                     return
@@ -477,6 +587,13 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                         override_settings=body.get("settings"),
                         preset=body.get("preset"),
                         override_device_configs=body.get("device_configs"),
+                    )
+                    self._send_json(res)
+                    return
+
+                if path == "/api/agc/compare":
+                    res = service.compare_control_scenarios(
+                        custom_settings=body.get("settings"),
                     )
                     self._send_json(res)
                     return
@@ -583,7 +700,9 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                     return
 
                 self._send_json({"ok": False, "error": f"未知接口: {path}"}, HTTPStatus.NOT_FOUND)
-            except ValueError as exc:
+            except _CLIENT_DISCONNECT_ERRORS:
+                return
+            except (ValueError, OverflowError) as exc:
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)

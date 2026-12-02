@@ -43,8 +43,14 @@ const AGCState = {
 
 async function apiGet(url) {
   const resp = await fetch(url, { headers: { Accept: "application/json" } });
-  const data = await resp.json();
-  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+  const text = await resp.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch (_e) {
+    data = {};
+  }
+  if (!resp.ok) throw new Error(data.error || data.message || `HTTP ${resp.status}`);
   return data;
 }
 
@@ -54,21 +60,43 @@ async function apiPost(url, body = {}) {
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(body)
   });
-  const data = await resp.json();
+  const text = await resp.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch (_e) {
+    data = {};
+  }
   if (!resp.ok) throw new Error(data.error || data.message || `HTTP ${resp.status}`);
   return data;
 }
 
 function fmtNum(v, digits = 2, fallback = "--") {
-  if (v === null || v === undefined || Number.isNaN(Number(v))) return fallback;
-  return Number(v).toFixed(digits);
+  if (v === null || v === undefined || v === "" || Number.isNaN(Number(v))) return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return n.toFixed(digits);
+}
+
+function fmtRatioPct(v, digits = 1) {
+  if (v === null || v === undefined || v === "" || Number.isNaN(Number(v))) return "--";
+  const num = Number(v);
+  if (!Number.isFinite(num)) return "--";
+  const pct = num > 1.05 ? num : num * 100;
+  return `${pct.toFixed(digits)}%`;
 }
 
 function fmtPct(v, digits = 1) {
-  if (v === null || v === undefined || Number.isNaN(Number(v))) return "--";
-  const num = Number(v);
-  const pct = Math.abs(num) <= 1.5 ? num * 100 : num;
-  return `${pct.toFixed(digits)}%`;
+  return fmtRatioPct(v, digits);
+}
+
+function fmtSigned(v, digits = 2, unit = "", zeroTol = 0.005) {
+  if (v === null || v === undefined || v === "" || Number.isNaN(Number(v))) return "--";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "--";
+  const clean = Math.abs(n) < zeroTol ? 0 : n;
+  const sign = clean > zeroTol ? "+" : "";
+  return `${sign}${clean.toFixed(digits)}${unit ? ` ${unit}` : ""}`;
 }
 
 function escapeHtml(str) {
@@ -76,34 +104,37 @@ function escapeHtml(str) {
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 function cmdStatusMeta(status) {
   const s = String(status || "idle").trim().toLowerCase();
   const map = {
-    pending: { cls: "badge-warn is-pending", label: "⏳ 待回执" },
-    dispatched: { cls: "badge-ok", label: "✓ 已执行" },
-    failed: { cls: "badge-danger", label: "✕ 失败" },
-    timeout: { cls: "badge-danger", label: "⏱ 超时" },
-    disabled: { cls: "badge-danger", label: "⊘ 禁用" },
-    unconfigured: { cls: "badge-danger", label: "⊘ 无配置" },
-    blocked: { cls: "badge-danger", label: "⊘ 闭锁" },
-    superseded: { cls: "badge-neutral", label: "↻ 覆盖" },
-    device_open: { cls: "badge-neutral", label: "○ 停发" },
-    open_loop_only: { cls: "badge-info", label: "◌ 仅算" },
-    preview: { cls: "badge-info", label: "✦ 预演" },
-    unchanged: { cls: "badge-neutral", label: "— 保持" },
-    calculated: { cls: "badge-info", label: "◈ 已算" },
-    idle: { cls: "badge-neutral", label: "· 空闲" }
+    pending: { cls: "badge-warn is-pending", sym: "◷", key: "st.pending" },
+    dispatched: { cls: "badge-ok", sym: "✓", key: "st.dispatched" },
+    failed: { cls: "badge-danger", sym: "✕", key: "st.failed" },
+    timeout: { cls: "badge-danger", sym: "◴", key: "st.timeout" },
+    disabled: { cls: "badge-danger", sym: "⊘", key: "st.disabled" },
+    unconfigured: { cls: "badge-danger", sym: "⊘", key: "st.unconfigured" },
+    blocked: { cls: "badge-danger", sym: "⊘", key: "st.blocked" },
+    superseded: { cls: "badge-neutral", sym: "↻", key: "st.superseded" },
+    device_open: { cls: "badge-neutral", sym: "○", key: "st.device_open" },
+    open_loop_only: { cls: "badge-info", sym: "◌", key: "st.open_loop_only" },
+    preview: { cls: "badge-info", sym: "✦", key: "st.preview" },
+    unchanged: { cls: "badge-neutral", sym: "—", key: "st.unchanged" },
+    calculated: { cls: "badge-info", sym: "◈", key: "st.calculated" },
+    idle: { cls: "badge-neutral", sym: "·", key: "st.idle" }
   };
-  return map[s] || { cls: "badge-neutral", label: status || "--" };
+  const hit = map[s];
+  if (!hit) return { cls: "badge-neutral", label: status || "--" };
+  return { cls: hit.cls, label: `${hit.sym} ${t(hit.key)}` };
 }
 
 function cmdOriginLabel(origin) {
   const o = String(origin || "").trim().toLowerCase();
-  if (o === "automatic") return "自动";
-  if (o === "manual") return "人工";
+  if (o === "automatic") return t("cmd.auto");
+  if (o === "manual") return t("cmd.manual");
   return origin || "--";
 }
 
@@ -202,10 +233,17 @@ function syncChartEmptyOverlay(canvas, emptyText, emptyAction) {
 // =========================================================================
 // 全主题自适应 Canvas 2D 多曲线/双轴折线图绘制引擎（严禁纯白描边糊字）
 // =========================================================================
+let _cachedPaletteKey = "";
+let _cachedPaletteObj = null;
+
 function chartThemePalette() {
-  const cs = getComputedStyle(document.documentElement);
   const dark = document.documentElement.dataset.colorScheme === "dark";
   const theme = document.documentElement.dataset.theme || "minimalist-light";
+  const cacheKey = `${theme}::${dark ? "1" : "0"}`;
+  if (_cachedPaletteKey === cacheKey && _cachedPaletteObj) {
+    return _cachedPaletteObj;
+  }
+  const cs = getComputedStyle(document.documentElement);
   const accent = cs.getPropertyValue("--accent").trim() || (dark ? "#38BDF8" : "#2563EB");
   const ok = cs.getPropertyValue("--ok").trim() || (dark ? "#34D399" : "#0D9488");
   const warn = cs.getPropertyValue("--warn").trim() || (dark ? "#FBBF24" : "#D97706");
@@ -224,7 +262,8 @@ function chartThemePalette() {
   const labelBg = dark
     ? (darkLabelMap[theme] || "rgba(15, 23, 42, 0.92)")
     : (theme === "warm-paper" ? "rgba(252, 249, 242, 0.94)" : "rgba(250, 253, 255, 0.93)");
-  return {
+  _cachedPaletteKey = cacheKey;
+  _cachedPaletteObj = {
     dark,
     theme,
     bg: surface,
@@ -243,6 +282,7 @@ function chartThemePalette() {
       ? [accent, warn, ok, danger, "#A78BFA", "#22D3EE", "#FB923C", "#94A3B8"]
       : [accent, warn, ok, danger, "#7C3AED", "#0284C7", "#EA580C", "#64748B"]
   };
+  return _cachedPaletteObj;
 }
 
 function drawRoundedRect(ctx, x, y, w, h, r) {
@@ -255,7 +295,18 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function drawLineChart(canvas, { labels = [], series = [], leftUnit = "kW", rightUnit = "%", emptyText = "—", emptyAction = null }) {
+function formatTrendAxisLabels(points, windowMinutes = 60) {
+  const showDate = Number(windowMinutes || 60) >= 720;
+  return (points || []).map((p) => {
+    const raw = String(p.recorded_at || p.sample_timestamp || p.issued_at || "");
+    if (showDate && raw.length >= 16 && raw.includes("T")) {
+      return `${raw.slice(5, 10)} ${raw.slice(11, 16)}`;
+    }
+    return p.time_label || p.label || (raw.includes("T") ? raw.slice(11, 19) : raw.slice(-8));
+  });
+}
+
+function drawLineChart(canvas, { labels = [], series = [], leftUnit = "kW", rightUnit = "%", emptyText = "—", emptyAction = null, disableHover = false }) {
   if (!canvas) return;
   const host = canvas.parentElement || canvas;
   const rect = host.getBoundingClientRect();
@@ -360,26 +411,57 @@ function drawLineChart(canvas, { labels = [], series = [], leftUnit = "kW", righ
     ctx.fillText(rightUnit, width - 4, 2);
   }
 
-  // X 轴时间刻度
+  // X 轴时间刻度（首尾边界防溢出裁切）
   const xStep = Math.max(1, Math.floor(labels.length / 6));
-  ctx.textAlign = "center";
   ctx.textBaseline = "top";
   for (let i = 0; i < labels.length; i += xStep) {
     const x = labels.length === 1 ? padL + plotW / 2 : padL + (i / (labels.length - 1)) * plotW;
-    ctx.fillText(labels[i], x, padT + plotH + 6);
+    const lblText = String(labels[i] || "");
+    const halfW = ctx.measureText(lblText).width / 2;
+    if (x + halfW > width - 4) {
+      ctx.textAlign = "right";
+      ctx.fillText(lblText, width - 4, padT + plotH + 6);
+    } else if (x - halfW < 4) {
+      ctx.textAlign = "left";
+      ctx.fillText(lblText, 4, padT + plotH + 6);
+    } else {
+      ctx.textAlign = "center";
+      ctx.fillText(lblText, x, padT + plotH + 6);
+    }
   }
 
-  // 绘制曲线
+  // 绘制曲线（单序列实线启用克制的 12% -> 0% 渐变面积填充）
   const mapX = (idx) => (labels.length === 1 ? padL + plotW / 2 : padL + (idx / (labels.length - 1)) * plotW);
   const mapY = (val, axis) => {
     const b = axis === "right" && rBounds ? rBounds : lBounds;
     const norm = (val - b.min) / (b.max - b.min || 1);
     return padT + plotH * (1 - norm);
   };
+  const useSoftArea = series.length === 1 && !series[0].dashed && labels.length >= 2;
 
   series.forEach((s, sIdx) => {
     const color = s.color || pal.colors[sIdx % pal.colors.length];
     ctx.save();
+    if (useSoftArea) {
+      const ptsCoord = [];
+      (s.values || []).forEach((v, i) => {
+        if (v !== null && v !== undefined && Number.isFinite(Number(v))) {
+          ptsCoord.push([mapX(i), mapY(Number(v), s.axis)]);
+        }
+      });
+      if (ptsCoord.length >= 2) {
+        const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+        grad.addColorStop(0, pal.dark ? "rgba(56, 189, 248, 0.14)" : "rgba(37, 99, 235, 0.11)");
+        grad.addColorStop(1, "rgba(56, 189, 248, 0.0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(ptsCoord[0][0], padT + plotH);
+        ptsCoord.forEach(([px, py]) => ctx.lineTo(px, py));
+        ctx.lineTo(ptsCoord[ptsCoord.length - 1][0], padT + plotH);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
     ctx.strokeStyle = color;
     ctx.lineWidth = s.dashed ? 1.5 : 2;
     if (s.dashed) ctx.setLineDash([5, 4]);
@@ -416,35 +498,49 @@ function drawLineChart(canvas, { labels = [], series = [], leftUnit = "kW", righ
     ctx.restore();
   });
 
-  // 鼠标悬停十字准星与半透明圆角胶囊 Tooltip
-  canvas._chartRenderMeta = { labels, series, padL, padT, plotW, plotH, mapX, mapY, pal, leftUnit, rightUnit, emptyText, emptyAction };
+  // 鼠标悬停十字准星与半透明圆角胶囊 Tooltip（按下标去抖避免每像素全图重绘）
+  canvas._chartRenderMeta = { labels, series, padL, padT, plotW, plotH, mapX, mapY, pal, leftUnit, rightUnit, emptyText, emptyAction, disableHover };
   if (!canvas._resizeObserved && typeof ResizeObserver !== "undefined") {
     canvas._resizeObserved = true;
+    let rafId = 0;
     const ro = new ResizeObserver(() => {
-      const m = canvas._chartRenderMeta;
-      if (m && host.clientWidth > 0 && host.clientHeight > 0) {
-        drawLineChart(canvas, { labels: m.labels, series: m.series, leftUnit: m.leftUnit, rightUnit: m.rightUnit, emptyText: m.emptyText, emptyAction: m.emptyAction });
-      }
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const m = canvas._chartRenderMeta;
+        if (m && host.clientWidth > 0 && host.clientHeight > 0) {
+          drawLineChart(canvas, { labels: m.labels, series: m.series, leftUnit: m.leftUnit, rightUnit: m.rightUnit, emptyText: m.emptyText, emptyAction: m.emptyAction, disableHover: m.disableHover });
+        }
+      });
     });
     ro.observe(host);
   }
-  if (!canvas._hoverBound) {
+  if (!disableHover && !canvas._hoverBound) {
     canvas._hoverBound = true;
     canvas.addEventListener("mousemove", (ev) => {
       const meta = canvas._chartRenderMeta;
-      if (!meta || !meta.labels.length) return;
+      if (!meta || meta.disableHover || !meta.labels.length) return;
       const r = canvas.getBoundingClientRect();
       const mx = ev.clientX - r.left;
-      if (mx < meta.padL || mx > meta.padL + meta.plotW) return;
+      if (mx < meta.padL || mx > meta.padL + meta.plotW) {
+        if (canvas._lastHoverIdx !== -1) {
+          canvas._lastHoverIdx = -1;
+          drawLineChart(canvas, { labels: meta.labels, series: meta.series, leftUnit: meta.leftUnit, rightUnit: meta.rightUnit, emptyText: meta.emptyText, emptyAction: meta.emptyAction, disableHover: meta.disableHover });
+        }
+        return;
+      }
       const ratio = (mx - meta.padL) / (meta.plotW || 1);
       const idx = Math.max(0, Math.min(meta.labels.length - 1, Math.round(ratio * (meta.labels.length - 1))));
-      drawLineChart(canvas, { labels: meta.labels, series: meta.series, leftUnit: meta.leftUnit, rightUnit: meta.rightUnit, emptyText: meta.emptyText, emptyAction: meta.emptyAction });
+      if (canvas._lastHoverIdx === idx) return;
+      canvas._lastHoverIdx = idx;
+      drawLineChart(canvas, { labels: meta.labels, series: meta.series, leftUnit: meta.leftUnit, rightUnit: meta.rightUnit, emptyText: meta.emptyText, emptyAction: meta.emptyAction, disableHover: meta.disableHover });
       drawChartHover(canvas, idx);
     });
     canvas.addEventListener("mouseleave", () => {
+      canvas._lastHoverIdx = -1;
       const meta = canvas._chartRenderMeta;
-      if (meta && meta.labels.length) {
-        drawLineChart(canvas, { labels: meta.labels, series: meta.series, leftUnit: meta.leftUnit, rightUnit: meta.rightUnit, emptyText: meta.emptyText, emptyAction: meta.emptyAction });
+      if (meta && !meta.disableHover && meta.labels.length) {
+        drawLineChart(canvas, { labels: meta.labels, series: meta.series, leftUnit: meta.leftUnit, rightUnit: meta.rightUnit, emptyText: meta.emptyText, emptyAction: meta.emptyAction, disableHover: meta.disableHover });
       }
     });
   }

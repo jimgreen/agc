@@ -1661,7 +1661,10 @@ def _topology_static_cache_key(snapshot: Mapping[str, object]) -> Optional[Tuple
         for name, block in sorted(blocks.items()):
             rows = block.get("rows") if isinstance(block, Mapping) else block
             if isinstance(rows, (list, tuple)):
-                sig_items.append((name, len(rows), id(rows)))
+                if def_rev is not None:
+                    sig_items.append((name, len(rows)))
+                else:
+                    sig_items.append((name, len(rows), id(rows)))
         block_sig = tuple(sig_items)
     else:
         block_sig = ()

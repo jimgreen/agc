@@ -2,8 +2,8 @@
  * 秦岭微电网 AGC 控制系统软件说明书构建工具（实机高清操作截图采集 + 印刷级 PDF 渲染）
  *
  * 用法：
- *   node tools/build_manual.mjs --capture   # 连接本地 8765 服务采集全部 44 张带步骤标注的高清截图
- *   node tools/build_manual.mjs --pdf       # 将 web/hmi/manual/index.html 渲染为正式版 PDF
+ *   node tools/build_manual.mjs --capture   # 连接本地 8765 服务采集全部 48 张带步骤标注的高清截图
+ *   node tools/build_manual.mjs --pdf       # 将 web/hmi/manual/index.html 渲染为正式版 A4 PDF
  */
 
 import { spawn } from "node:child_process";
@@ -319,12 +319,22 @@ async function captureAllScreenshots() {
     await cdp.evalJs(`document.querySelector('#ovBottomTabs button[data-ov-tab="summary"]').click();`);
 
     // 8. AGC 控制决策核心页
-    await cdp.evalJs(`await switchPage('agc-control');`);
+    await cdp.evalJs(`await switchPage('agc-control'); document.querySelector('#agcDetailTabs button[data-detail-tab="trend"]')?.click();`);
     await shot("08-agc-control-main.jpg", [
-      { sel: ".agc-ctrl-panel", text: "运行控制舱（自动启停 / 单次计算 / 预演 / 开闭环）", pos: "inside-top" },
-      { sel: "#agcMetricTabs", text: "10 大设备分类策略指令分页与仅看变动筛选", pos: "bottom" },
-      { sel: "#agcDetailPaneTrend", text: "多序列综合运行趋势与控制日志双视图", pos: "inside-top" },
+      { sel: "#agcEvalGradeBadge", text: "本拍综合评级得分（点击直达评价比选）", pos: "bottom" },
+      { sel: "#agcMetricTableWrap", text: "分区统计指标表（新增 Δ调节 列）", pos: "inside-top" },
+      { sel: "#agcStrategyTableWrap", text: "受控设备策略表（支持行内切态与周期回放）", pos: "inside-top" },
+      { sel: "#agcDetailTabs", text: "综合趋势 / 评价与方案对比 / 控制日志三页签", pos: "top" },
     ], 700);
+
+    // 8b. 控制评价与同断面四方案横向对比页签
+    await cdp.evalJs(`document.querySelector('#agcDetailTabs button[data-detail-tab="eval"]')?.click();`);
+    await shot("08b-agc-eval-compare.jpg", [
+      { sel: "#agcEvalSummaryBox", text: "五维控制评价表（评级、弃电归因、节油减碳、安全带、耗时）", pos: "inside-top" },
+      { sel: "#agcScenarioMatrixWrap", text: "同断面四方案并发比选矩阵（高亮最高分 · 一键采纳）", pos: "inside-top" },
+      { sel: "#agcDeviceSpreadWrap", text: "逐设备四方案目标功率差异极差表", pos: "inside-top" },
+    ], 1100);
+    await cdp.evalJs(`document.querySelector('#agcDetailTabs button[data-detail-tab="trend"]')?.click();`);
 
     // 9. 控制参数弹窗
     await cdp.evalJs(`document.getElementById('openAgcParamsBtn').click();`);
@@ -502,13 +512,13 @@ async function captureAllScreenshots() {
       document.getElementById('dcSaveCurveBtn')?.click();
       await new Promise(r => setTimeout(r, 450));
       const selRow = document.querySelector('#devCfgTableWrap tbody tr.is-selected') || document.querySelector('#devCfgTableWrap tbody tr');
-      const stSel = selRow?.querySelector('select[data-dc-field="control_state"]');
+      const stSel = selRow?.querySelector('select[data-cfg-field="control_state"]');
       if (stSel) { stSel.value = 'track'; stSel.dispatchEvent(new Event('change', { bubbles: true })); }
     `);
     await shot("tut3-step3.jpg", [
       { sel: "#dcSaveCurveBtn", num: 1, text: "点击「保存曲线」将 96 点计划写入数据库", pos: "bottom" },
       { sel: "#devCfgTableWrap tbody tr.is-selected, #devCfgTableWrap tbody tr:first-child", num: 2, text: "将该行「控制状态」无缝下拉切换为「跟踪 (Track)」", pos: "bottom" },
-      { sel: "#devCfgSaveBtn", num: 3, text: "点击左上角「保存配置」使跟踪状态生效", pos: "bottom" },
+      { sel: "#devCfgSaveBtn", num: 3, text: "点击左上角「保存」生效（或点旁侧「放弃修改」撤销）", pos: "bottom" },
     ], 500);
 
     // 恢复为 closed 保持干净，但先保存一次演示再还原
@@ -519,21 +529,21 @@ async function captureAllScreenshots() {
       document.getElementById('agcCalcOnceBtn')?.click();
     `);
     await shot("tut3-step4.jpg", [
-      { sel: "#dcStatTrack, #agcMetricTabs", num: 1, text: "切至「AGC 控制」点击单次计算验证跟踪效果", pos: "bottom" },
-      { sel: "#agcMetricTableWrap", num: 2, text: "跟踪态机组严格按当前 15 分钟计划值出力，其余闭环机组自动消纳差额", pos: "inside-top" },
+      { sel: "#agcStrategyTabs, #agcStrategyCatSelect", num: 1, text: "切至「AGC 控制」点击单次计算验证跟踪效果", pos: "bottom" },
+      { sel: "#agcStrategyTableWrap", num: 2, text: "跟踪态机组严格按当前 15 分钟计划值出力，其余闭环机组自动消纳差额", pos: "inside-top" },
     ], 850);
     // 复原设备状态为 closed
     await cdp.evalJs(`
       await switchPage('device-config');
       await new Promise(r => setTimeout(r, 350));
-      document.querySelectorAll('select[data-dc-field="control_state"]').forEach(s => {
+      document.querySelectorAll('select[data-cfg-field="control_state"]').forEach(s => {
         if (s.value !== 'closed') { s.value = 'closed'; s.dispatchEvent(new Event('change', { bubbles: true })); }
       });
       document.getElementById('devCfgSaveBtn')?.click();
     `);
     await sleep(450);
 
-    // ---------- 示例教学 4：整定储能 SOC 降额折线并通过「策略预演」零风险核验（3 步） ----------
+    // ---------- 示例教学 4：整定储能 SOC 降额折线并通过「策略预演」对比基线与一键保存（3 步） ----------
     await cdp.evalJs(`
       await switchPage('agc-control');
       await new Promise(r => setTimeout(r, 400));
@@ -545,18 +555,23 @@ async function captureAllScreenshots() {
       { sel: "#saveDeratingBtn", num: 3, text: "预览双折线平滑无误后点击「保存」", pos: "top" },
     ], 450);
     await cdp.evalJs(`document.getElementById('deratingDialog')?.close(); document.getElementById('openAgcParamsBtn')?.click();`);
-    await sleep(250);
-    await cdp.evalJs(`document.querySelector('#agcParamTabs button[data-ptab="protection"]')?.click();`);
+    await sleep(300);
+    await cdp.evalJs(`
+      const pSel = document.getElementById('agcPresetSelect');
+      if (pSel) { pSel.value = 'aggressive_renewable'; pSel.dispatchEvent(new Event('change', { bubbles: true })); }
+      document.querySelector('#agcParamTabs button[data-param-tab="protection"]')?.click();
+    `);
     await shot("tut4-step2.jpg", [
-      { sel: "#agcParamTabs button[data-ptab='protection']", num: 1, text: "在控制参数弹窗切至「储能与安全保护」标签页", pos: "bottom" },
-      { sel: "#agcParamsDialog .param-pane.is-active", num: 2, text: "核对 SOC 上下限、死区及构网/柴发最小负载护栏参数", pos: "right" },
+      { sel: "#agcParamTabs button[data-param-tab='protection']", num: 1, text: "在控制参数弹窗切至「储能与安全保护」核对护栏与预设", pos: "bottom" },
+      { sel: "#previewAgcParamsBtn", num: 2, text: "先点击「策略预演」零风险对比调参前后差异，无需急于保存", pos: "top" },
     ], 400);
-    await cdp.evalJs(`document.getElementById('agcParamsDialog')?.close(); document.getElementById('agcPreviewBtn')?.click();`);
+    await cdp.evalJs(`document.getElementById('previewAgcParamsBtn')?.click();`);
     await shot("tut4-step3.jpg", [
-      { sel: "#agcPreviewBtn", num: 1, text: "点击「策略预演」执行纯内存试算（零写库 · 零四遥下发）", pos: "bottom" },
-      { sel: "#agcMetricTableWrap", num: 2, text: "在策略表中安全审阅预演目标值与当前实测的差值", pos: "inside-top" },
-    ], 850);
-    await cdp.evalJs(`document.getElementById('agcExitSpecialModeBtn')?.click();`);
+      { sel: "#agcCompareDeltaStrip", num: 1, text: "预演横幅亮出相对基线的评分/消纳/弃电/柴发差值", pos: "top" },
+      { sel: "#agcApplyPreviewBtn", num: 2, text: "点「应用并保存」落盘，或「继续微调」", pos: "left" },
+      { sel: "#agcStrategyTableWrap", num: 3, text: "策略表自动展开「基线目标」与「方案差」逐机对比列", pos: "bottom" },
+    ], 950);
+    await cdp.evalJs(`document.getElementById('agcCycleLatestBtn')?.click();`);
 
     // ---------- 示例教学 5：在一次接线图定位机组并执行人工遥调下发（3 步） ----------
     await cdp.evalJs(`
@@ -570,7 +585,7 @@ async function captureAllScreenshots() {
     ], 450);
 
     await cdp.evalJs(`
-      const devNode = document.querySelector('#diagramStage .svg-device-clickable') || document.querySelector('#diagramStage [data-dev-key]');
+      const devNode = document.querySelector('#diagramStage use[name]') || document.querySelector('#diagramStage [data-dev-key]');
       if (devNode) devNode.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     `);
     await shot("tut5-step2.jpg", [
@@ -647,7 +662,8 @@ async function captureAllScreenshots() {
     `);
     await shot("tut7-step3.jpg", [
       { sel: ".pill-ctrl-group", num: 1, text: "在 AGC 控制页点击「◀ / ▶」回溯定位历史控制周期断面", pos: "bottom" },
-      { sel: "#agcCycleLatestBtn, #agcExitSpecialModeBtn", num: 2, text: "核查完毕点击「最新 / 返回实时」恢复在线监盘", pos: "bottom" },
+      { sel: "#agcCompareDeltaStrip", num: 2, text: "自动对比该历史周期与当前实时基线的核心指标差值", pos: "bottom" },
+      { sel: "#agcCycleLatestBtn", num: 3, text: "核查完毕点击「最新 / 返回实时」恢复在线监盘", pos: "bottom" },
     ], 600);
     await cdp.evalJs(`document.getElementById('agcCycleLatestBtn')?.click();`);
 
@@ -677,6 +693,39 @@ async function captureAllScreenshots() {
       { sel: "#saveBackendParamsBtn", num: 3, text: "点击「保存」持久化系统后台运行参数", pos: "top" },
     ], 450);
     await cdp.evalJs(`document.getElementById('systemSettingsDialog')?.close();`);
+
+    // ---------- 示例教学 9：查看五维控制评价、同断面比选四方案并一键采纳（3 步） ----------
+    await cdp.evalJs(`
+      await switchPage('agc-control');
+      await new Promise(r => setTimeout(r, 450));
+      document.getElementById('agcEvalGradeBadge')?.click();
+    `);
+    await shot("tut9-step1.jpg", [
+      { sel: "#agcEvalGradeBadge", num: 1, text: "点击左上角综合评级徽章（或右下「评价与方案对比」标签）", pos: "bottom" },
+      { sel: "#agcEvalSummaryBox", num: 2, text: "核对本拍五维评价：评分等级、弃电主因归因、节油/减碳率与求解耗时", pos: "inside-top" },
+    ], 1100);
+
+    await cdp.evalJs(`document.getElementById('agcCompareRunBtn')?.click();`);
+    await shot("tut9-step2.jpg", [
+      { sel: "#agcCompareRunBtn", num: 1, text: "点击「刷新对比」按当前最新 SCADA 断面并发试算四套方案", pos: "bottom" },
+      { sel: "#agcScenarioMatrixWrap", num: 2, text: "横向比较四方案评分、消纳率、弃电与节油量（最高分自动高亮）", pos: "inside-top" },
+      { sel: "#agcDeviceSpreadWrap", num: 3, text: "查看下方逐设备极差表，快速定位不同策略下出力分歧最大的机组", pos: "inside-top" },
+    ], 1000);
+
+    await cdp.evalJs(`
+      const adoptBtn = document.querySelector('#agcScenarioMatrixWrap button[data-adopt-preset="aggressive_renewable"]');
+      if (adoptBtn) adoptBtn.click();
+    `);
+    await shot("tut9-step3.jpg", [
+      { sel: "#agcScenarioMatrixWrap", num: 1, text: "点击满意方案行右侧「采纳」，系统自动落盘并立刻重算一拍", pos: "inside-top" },
+      { sel: "#agcQuickUtil", num: 2, text: "左上角速览同步刷新采纳后的最新消纳率、节油率与综合评级", pos: "bottom" },
+    ], 1100);
+    // 演示完毕恢复默认标准均衡预设
+    await fetch(`${BASE_URL}/api/agc/control`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "apply_preset", preset: "standard" }),
+    }).catch(() => {});
   } finally {
     await cdp.close();
     // 最终兜底确保服务处于干净开环与实测环境
@@ -709,7 +758,7 @@ async function renderManualPdf() {
     await cdp.send("Runtime.enable");
     await cdp.send("Page.navigate", { url: `${BASE_URL}/manual?print=1` });
     await sleep(2200);
-    // 解除懒加载以确保全部 44 张截图在 PDF 导出前 100% 解码完成
+    // 解除懒加载以确保全部 48 张截图在 PDF 导出前 100% 解码完成
     await cdp.evalJs(`
       document.documentElement.dataset.theme = 'light';
       const imgs = Array.from(document.querySelectorAll('figure.doc-shot img'));
@@ -731,22 +780,22 @@ async function renderManualPdf() {
     const { data } = await cdp.send("Page.printToPDF", {
       printBackground: true,
       landscape: false,
-      paperWidth: 8.27,   // A4 宽 (inch)
-      paperHeight: 11.69, // A4 高 (inch)
-      marginTop: 0.52,
-      marginBottom: 0.56,
-      marginLeft: 0.48,
-      marginRight: 0.48,
+      paperWidth: 8.268,  // ISO 216 A4 宽 210mm
+      paperHeight: 11.693, // ISO 216 A4 高 297mm
+      marginTop: 0.63,    // 16mm
+      marginBottom: 0.63, // 16mm
+      marginLeft: 0.59,   // 15mm
+      marginRight: 0.59,  // 15mm
       displayHeaderFooter: true,
       headerTemplate: `
-        <div style="width:100%;font-size:8.5px;color:#64748b;padding:0 36px;display:flex;justify-content:space-between;font-family:'Microsoft YaHei',sans-serif;">
-          <span>中国南极秦岭站交直流混合氢能微电网 AGC 控制系统 · 软件说明书</span>
-          <span>版本 v2.0</span>
+        <div style="width:100%;font-size:8pt;color:#64748b;padding:0 15mm;display:flex;justify-content:space-between;border-bottom:0.5pt solid #e2e8f0;padding-bottom:3px;font-family:'Microsoft YaHei',sans-serif;">
+          <span>中国南极秦岭站交直流混合氢能微电网 AGC 控制系统 · 软件使用说明书</span>
+          <span>A4 标准版 v2.1</span>
         </div>`,
       footerTemplate: `
-        <div style="width:100%;font-size:8.5px;color:#64748b;padding:0 36px;display:flex;justify-content:space-between;font-family:'Microsoft YaHei',sans-serif;">
-          <span>秦岭站微电网能量管理与自动发电控制平台</span>
-          <span>第 <span class="pageNumber"></span> / <span class="totalPages"></span> 页</span>
+        <div style="width:100%;font-size:8pt;color:#64748b;padding:0 15mm;display:flex;justify-content:space-between;border-top:0.5pt solid #e2e8f0;padding-top:3px;font-family:'Microsoft YaHei',sans-serif;">
+          <span>秦岭站清洁能源微电网自动发电控制平台</span>
+          <span>第 <span class="pageNumber"></span> 页 / 共 <span class="totalPages"></span> 页</span>
         </div>`,
       generateTaggedPDF: true,
       generateDocumentOutline: true,

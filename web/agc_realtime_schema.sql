@@ -138,7 +138,7 @@ CREATE TABLE IF NOT EXISTS agc_control_logs (
 CREATE INDEX IF NOT EXISTS idx_agc_control_logs_time
     ON agc_control_logs(logged_at);
 CREATE INDEX IF NOT EXISTS idx_agc_control_logs_level
-    ON agc_control_logs(level);
+    ON agc_control_logs(level, seq DESC);
 
 CREATE TABLE IF NOT EXISTS agc_command_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -176,7 +176,9 @@ CREATE TABLE IF NOT EXISTS agc_runtime_logs (
 CREATE INDEX IF NOT EXISTS idx_agc_runtime_logs_time
     ON agc_runtime_logs(logged_at);
 CREATE INDEX IF NOT EXISTS idx_agc_runtime_logs_type
-    ON agc_runtime_logs(log_type);
+    ON agc_runtime_logs(log_type, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_agc_runtime_logs_level
+    ON agc_runtime_logs(level, seq DESC);
 
 CREATE TABLE IF NOT EXISTS agc_device_configs (
     dev_type TEXT NOT NULL,

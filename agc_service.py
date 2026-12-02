@@ -263,6 +263,7 @@ class AGCRealtimeService:
         )
         self.store = AGCRealtimeStore(agc_db)
         self.lock = threading.RLock()
+        self._cycle_lock = threading.RLock()
         self.started_at = _now_iso()
 
         # 从 SQLite 恢复配置
@@ -332,9 +333,23 @@ class AGCRealtimeService:
         if not raw_params:
             return base
         try:
-            return base.updated(dict(raw_params))
+            merged = base.updated(dict(raw_params))
+            merged.validate()
+            return merged
         except Exception:
             return base
+
+    def _pending_ack_count(self) -> int:
+        with self._ack_lock:
+            return len(self._pending_acks)
+
+    def reload_model(self) -> Dict[str, Any]:
+        """线程安全地重新加载静态模型、四遥点表与接线图，并重置拓扑静态缓存。"""
+        self.adapter.reload_static()
+        with self.lock:
+            self._topology_ctx = None
+        self.refresh_telemetry()
+        return self.get_agc_control_payload()
 
     def start_background_loop(self) -> None:
         if self._worker_thread is not None and self._worker_thread.is_alive():
@@ -469,10 +484,11 @@ class AGCRealtimeService:
                     if bool(bcfg.get("ack_fail_auto_open_loop", False)) and self.loop_mode == "closed":
                         self.loop_mode = "open"
                         self._status_text = f"四遥通道连续 {fail_cnt} 次异常，已自动退回开环保护"
-                        self.store.save_control_mode(self.loop_mode, self.auto_enabled)
+                        auto_on_now = self.auto_enabled
                         auto_fallback = True
             if auto_fallback:
                 try:
+                    self.store.save_control_mode("open", auto_on_now)
                     self.store.append_control_log(
                         level="error",
                         event_type="channel_guard",
@@ -611,13 +627,16 @@ class AGCRealtimeService:
                     self._last_prune_monotonic = now_mono
                     self.prune_history_now(reason="auto_hourly")
             except Exception as exc:
-                self.store.append_runtime_log(
-                    level="error",
-                    log_type="backend",
-                    target="AGC 后台循环",
-                    result="异常",
-                    summary=f"后台周期执行异常: {exc}",
-                )
+                try:
+                    self.store.append_runtime_log(
+                        level="error",
+                        log_type="backend",
+                        target="AGC 后台循环",
+                        result="异常",
+                        summary=f"后台周期执行异常: {exc}",
+                    )
+                except Exception:
+                    pass
                 refresh_sec = 2.0
             self._stop_event.wait(timeout=refresh_sec)
 
@@ -845,7 +864,26 @@ class AGCRealtimeService:
     # ------------------------------------------------------------------
 
     def run_control_cycle(self, *, trigger: str = "manual") -> Dict[str, Any]:
-        """执行一次完整的 AGC 控制决策计算，并在闭环允许时下发四遥指令。"""
+        """执行一次完整的 AGC 控制决策计算，并在闭环允许时下发四遥指令（带周期级互斥保护）。"""
+        with self._cycle_lock:
+            return self._run_control_cycle_locked(trigger=trigger)
+
+    def _inject_realtime_step_horizon(
+        self,
+        snapshot: Dict[str, Any],
+        settings: RenewableControlSettings,
+    ) -> Dict[str, Any]:
+        """为实时快照注入真实控制步长（分钟），避免按离线仿真 1.0 分钟压低储能/储氢单拍功率边界。"""
+        snap_for_plan = dict(snapshot)
+        sys_params = dict(snap_for_plan.get("system_parameters") or {})
+        sys_params.setdefault(
+            "effective_step_minutes",
+            max(1.0 / 60.0, float(settings.interval_seconds) / 60.0),
+        )
+        snap_for_plan["system_parameters"] = sys_params
+        return snap_for_plan
+
+    def _run_control_cycle_locked(self, *, trigger: str = "manual") -> Dict[str, Any]:
         snapshot = self.refresh_telemetry()
         with self.lock:
             settings = self.settings
@@ -861,15 +899,16 @@ class AGCRealtimeService:
             env_ov = dict(self._env_override)
             raw_env = dict(self._raw_environment)
             raw_load = self._raw_base_load_kw
+            self._last_control_monotonic = time.monotonic()
 
-        self._last_control_monotonic = time.monotonic()
         coupling = compute_antarctic_coupling(raw_env, env_ov, base_load_kw=raw_load)
         device_configs_map = self._apply_antarctic_coupling_to_device_configs(
             self._load_effective_device_configs_map(), coupling
         )
+        plan_snapshot = self._inject_realtime_step_horizon(snapshot, settings)
 
         plan = calculate_renewable_control_plan(
-            snapshot,
+            plan_snapshot,
             settings,
             data_source="remote",
             snapshot_age_seconds=age_seconds,
@@ -877,11 +916,19 @@ class AGCRealtimeService:
             runtime_memory=runtime_memory,
             device_configs=device_configs_map,
         )
+        perf_phases = ((plan.get("performanceDiagnostics") or {}).get("phasesMs"))
+        if isinstance(perf_phases, Mapping) and isinstance(plan.get("metrics"), dict):
+            plan["metrics"]["performancePhasesMs"] = dict(perf_phases)
 
         dq = plan.get("dataQuality") if isinstance(plan.get("dataQuality"), Mapping) else {}
         stale_blocked = age_seconds > frame_age_limit
         dispatch_allowed = bool(dq.get("dispatchAllowed")) and not stale_blocked and not scada_err
-        env_sim_active = bool(env_ov.get("enabled"))
+
+        # 求解完成后在锁内二次复核实时模式与急停/仿真状态，杜绝求解期间急停仍继续下发（TOCTOU）
+        with self.lock:
+            loop_mode = self.loop_mode
+            auto_enabled = self.auto_enabled
+            env_sim_active = bool(self._env_override.get("enabled"))
 
         command_rows = list(plan.get("commandRows") or [])
         commands_to_send = list(plan.get("commands") or [])
@@ -903,9 +950,10 @@ class AGCRealtimeService:
         now_iso = _now_iso()
         now_ms = int(round(time.time() * 1000))
 
-        # 仅在闭环模式、数据质量允许且未开启南极仿真工况覆盖时写回 scdfe_d.db
+        # 仅在闭环模式、数据质量允许且未开启南极仿真工况覆盖时单事务批量写回 scdfe_d.db
         pending_to_watch: List[Tuple[int, Dict[str, Any]]] = []
         if loop_mode == "closed" and dispatch_allowed and not env_sim_active:
+            batch_specs: List[Tuple[str, str, str, Any, str]] = []
             for cmd in commands_to_send:
                 d_type = str(cmd.get("dev_type", ""))
                 d_name = str(cmd.get("dev_name", ""))
@@ -924,30 +972,41 @@ class AGCRealtimeService:
                         }
                     )
                     continue
-                ok, st, msg, pt, cmd_time_ms = self.adapter.write_scdfe_d_command(
-                    d_type, d_name, s_type, s_val
-                )
-                dispatch_results.append(
-                    {
-                        "dev_type": d_type,
-                        "dev_name": d_name,
-                        "set_type": s_type,
-                        "status": st,
-                        "message": msg,
-                    }
-                )
+                batch_specs.append((d_type, d_name, s_type, s_val, "yt"))
+            for rcmd in run_commands_to_send:
+                d_type = str(rcmd.get("dev_type", ""))
+                d_name = str(rcmd.get("dev_name", ""))
+                s_val = int(bool(rcmd.get("run_stat", 1)))
+                batch_specs.append((d_type, d_name, "run_stat", s_val, "yk"))
+
+            batch_outcomes = self.adapter.write_scdfe_d_commands_batch(
+                [(dt, dn, stp, sv) for dt, dn, stp, sv, _k in batch_specs]
+            )
+            for (d_type, d_name, s_type, s_val, cmd_kind), (ok, st, msg, pt, cmd_time_ms) in zip(
+                batch_specs, batch_outcomes
+            ):
+                if cmd_kind == "yt":
+                    dispatch_results.append(
+                        {
+                            "dev_type": d_type,
+                            "dev_name": d_name,
+                            "set_type": s_type,
+                            "status": st,
+                            "message": msg,
+                        }
+                    )
                 audit_idx = len(audit_records)
                 audit_records.append(
                     {
                         "issued_at": now_iso,
                         "epoch_ms": now_ms,
                         "origin": "automatic",
-                        "kind": pt.kind if pt else "yt",
+                        "kind": pt.kind if pt else cmd_kind,
                         "dev_type": d_type,
                         "dev_name": d_name,
                         "set_type": s_type,
-                        "measured_value": current_by_dev.get((d_type, d_name)),
-                        "command_value": s_val,
+                        "measured_value": current_by_dev.get((d_type, d_name)) if cmd_kind == "yt" else None,
+                        "command_value": float(s_val),
                         "rtu_id": pt.rtu_id if pt else None,
                         "pnt_no": pt.pnt_no if pt else None,
                         "status": st,
@@ -971,59 +1030,20 @@ class AGCRealtimeService:
                             },
                         )
                     )
-            for rcmd in run_commands_to_send:
-                d_type = str(rcmd.get("dev_type", ""))
-                d_name = str(rcmd.get("dev_name", ""))
-                s_val = int(bool(rcmd.get("run_stat", 1)))
-                ok, st, msg, pt, cmd_time_ms = self.adapter.write_scdfe_d_command(
-                    d_type, d_name, "run_stat", s_val
-                )
-                audit_idx = len(audit_records)
-                audit_records.append(
-                    {
-                        "issued_at": now_iso,
-                        "epoch_ms": now_ms,
-                        "origin": "automatic",
-                        "kind": "yk",
-                        "dev_type": d_type,
-                        "dev_name": d_name,
-                        "set_type": "run_stat",
-                        "measured_value": None,
-                        "command_value": float(s_val),
-                        "rtu_id": pt.rtu_id if pt else None,
-                        "pnt_no": pt.pnt_no if pt else None,
-                        "status": st,
-                        "message": msg,
-                    }
-                )
-                if ok and st == "pending" and pt is not None and pt.scdfe_table and pt.scdfe_col:
-                    pending_to_watch.append(
-                        (
-                            audit_idx,
-                            {
-                                "slot": (pt.scdfe_table, int(pt.scdfe_idx), pt.scdfe_col),
-                                "origin": "automatic",
-                                "kind": "yk",
-                                "dev_type": d_type,
-                                "dev_name": d_name,
-                                "set_type": "run_stat",
-                                "value": s_val,
-                                "cmd_time_ms": int(cmd_time_ms or now_ms),
-                                "submitted_mono": time.monotonic(),
-                            },
-                        )
-                    )
         else:
-            # 开环模式或数据陈旧闭锁：仅记录策略计算值，不下发
-            reason_msg = (
-                "开环模式（仅计算不下发）"
-                if loop_mode != "closed"
-                else (
-                    f"数据陈旧({age_seconds:.1f}s > {frame_age_limit:.0f}s)已闭锁"
-                    if stale_blocked
-                    else "数据质量受限，已闭锁闭环下发"
-                )
-            )
+            # 开环模式、气象推演保护或数据陈旧闭锁：仅记录策略计算值，不下发
+            if loop_mode != "closed":
+                reason_msg = "开环模式（仅计算不下发）"
+                block_status = "open_loop_only"
+            elif env_sim_active:
+                reason_msg = "南极气象推演模式（保护性禁止下发）"
+                block_status = "open_loop_only"
+            elif stale_blocked:
+                reason_msg = f"数据陈旧({age_seconds:.1f}s > {frame_age_limit:.0f}s)已闭锁"
+                block_status = "blocked"
+            else:
+                reason_msg = "数据质量受限，已闭锁闭环下发"
+                block_status = "blocked"
             for cmd in commands_to_send:
                 d_type = str(cmd.get("dev_type", ""))
                 d_name = str(cmd.get("dev_name", ""))
@@ -1035,7 +1055,7 @@ class AGCRealtimeService:
                             "dev_type": d_type,
                             "dev_name": d_name,
                             "set_type": s_type,
-                            "status": "open_loop_only" if loop_mode != "closed" else "blocked",
+                            "status": block_status,
                             "message": reason_msg,
                         }
                     )
@@ -1052,7 +1072,7 @@ class AGCRealtimeService:
                             "command_value": s_val,
                             "rtu_id": None,
                             "pnt_no": None,
-                            "status": "open_loop_only" if loop_mode != "closed" else "blocked",
+                            "status": block_status,
                             "message": reason_msg,
                         }
                     )
@@ -1157,8 +1177,9 @@ class AGCRealtimeService:
                         cur_cfg[fld] = item[fld]
                 device_configs_map[(dt, dn, st)] = cur_cfg
 
+        plan_snapshot = self._inject_realtime_step_horizon(snapshot, sim_settings)
         plan = calculate_renewable_control_plan(
-            snapshot,
+            plan_snapshot,
             sim_settings,
             data_source="remote",
             snapshot_age_seconds=age_seconds,
@@ -1166,6 +1187,9 @@ class AGCRealtimeService:
             runtime_memory=mem_copy,
             device_configs=device_configs_map,
         )
+        perf_phases = ((plan.get("performanceDiagnostics") or {}).get("phasesMs"))
+        if isinstance(perf_phases, Mapping) and isinstance(plan.get("metrics"), dict):
+            plan["metrics"]["performancePhasesMs"] = dict(perf_phases)
         dq = plan.get("dataQuality") if isinstance(plan.get("dataQuality"), Mapping) else {}
         metrics = plan.get("metrics") if isinstance(plan.get("metrics"), Mapping) else {}
         command_rows = list(plan.get("commandRows") or [])
@@ -1232,9 +1256,21 @@ class AGCRealtimeService:
             "warnings": warnings,
             "command_rows": preview_rows,
         }
+        baseline = self._get_cached_latest_strategy()
+        eval_res = self._build_strategy_evaluation(preview_strategy)
+        preview_strategy["evaluation"] = eval_res
         return {
             "ok": True,
             "preview": preview_strategy,
+            "applied_settings": _settings_to_dict(sim_settings),
+            "applied_preset": preset or "custom",
+            "evaluation": eval_res,
+            "comparison": self._build_strategy_comparison(
+                preview_strategy,
+                baseline,
+                candidate_label="沙盒预演",
+                baseline_label=f"实时 #{baseline['cycle']}" if baseline else "实时基线",
+            ),
             "island_diagnostics": self._extract_island_diagnostics(preview_strategy),
         }
 
@@ -1282,6 +1318,7 @@ class AGCRealtimeService:
         load_pct = _pick(load_thermal_pct, "load_thermal_pct", 0.0, -30.0, 80.0)
 
         reverted_open = False
+        auto_now = False
         with self.lock:
             self._env_override = {
                 "enabled": True,
@@ -1294,8 +1331,10 @@ class AGCRealtimeService:
             }
             if self.loop_mode == "closed":
                 self.loop_mode = "open"
-                self.store.save_control_mode("open", self.auto_enabled)
+                auto_now = self.auto_enabled
                 reverted_open = True
+        if reverted_open:
+            self.store.save_control_mode("open", auto_now)
 
         self.refresh_telemetry()
         self.store.append_runtime_log(
@@ -1339,8 +1378,12 @@ class AGCRealtimeService:
     def set_auto_enabled(self, enabled: bool) -> Dict[str, Any]:
         with self.lock:
             self.auto_enabled = bool(enabled)
+            if self.auto_enabled:
+                self._last_control_monotonic = time.monotonic()
             self._status_text = "实时自动控制运行中" if self.auto_enabled else "实时自动控制已停止"
-            self.store.save_control_mode(self.loop_mode, self.auto_enabled)
+            cur_mode = self.loop_mode
+            cur_auto = self.auto_enabled
+        self.store.save_control_mode(cur_mode, cur_auto)
         self.store.append_control_log(
             level="info",
             event_type="state",
@@ -1367,7 +1410,8 @@ class AGCRealtimeService:
             if normalized == "closed" and self._env_override.get("enabled"):
                 self._env_override = {"enabled": False, "preset": "scada_live"}
                 reset_sim = True
-            self.store.save_control_mode(self.loop_mode, self.auto_enabled)
+            cur_auto = self.auto_enabled
+        self.store.save_control_mode(normalized, cur_auto)
         if reset_sim:
             self.refresh_telemetry()
         label = "闭环控制（允许下发四遥）" if normalized == "closed" else "开环控制（仅计算不下发）"
@@ -1401,20 +1445,22 @@ class AGCRealtimeService:
             merged.validate()
             self.settings = merged
             self.preset = str(preset or "custom")
-            self.store.save_control_parameters(_settings_to_dict(merged), preset=self.preset)
+            saved_preset = self.preset
+            serialized = _settings_to_dict(merged)
+        self.store.save_control_parameters(serialized, preset=saved_preset)
         self.store.append_control_log(
             level="info",
             event_type="settings",
             cycle=self._last_cycle,
             subject="控制参数更新",
-            summary=f"已保存控制参数（方案：{self.preset}，周期 {merged.interval_seconds}s）",
+            summary=f"已保存控制参数（方案：{saved_preset}，周期 {merged.interval_seconds}s）",
         )
         self.store.append_runtime_log(
             level="info",
             log_type="parameters",
             target="AGC 控制参数",
             result="已保存",
-            summary=f"更新策略参数（方案 {self.preset}）",
+            summary=f"更新策略参数（方案 {saved_preset}）",
         )
         return self.get_agc_control_payload()
 
@@ -1450,10 +1496,35 @@ class AGCRealtimeService:
         value: Any,
     ) -> Dict[str, Any]:
         """执行人工遥控（YK）或遥调（YT）指令并写入审计数据库。"""
-        is_yk = set_type in {"run_stat", "closed_status"}
-        parsed_val: Any = int(bool(int(float(value)))) if is_yk else float(value)
-        if not is_yk and not math.isfinite(parsed_val):
-            raise ValueError("遥调控制值必须为有效数值")
+        is_yk = set_type in {"run_stat", "closed_status", "start_stop"}
+        if is_yk:
+            if isinstance(value, str):
+                sv = value.strip().lower()
+                if sv in {"1", "true", "on", "yes"}:
+                    parsed_val: Any = 1
+                elif sv in {"0", "false", "off", "no"}:
+                    parsed_val = 0
+                else:
+                    fv = _finite(sv)
+                    if fv is None:
+                        raise ValueError("遥控控制值无效")
+                    parsed_val = 1 if int(round(fv)) != 0 else 0
+            else:
+                fv = _finite(value)
+                if fv is None and not isinstance(value, bool):
+                    raise ValueError("遥控控制值无效")
+                parsed_val = int(bool(value)) if isinstance(value, bool) else (1 if int(round(float(fv))) != 0 else 0)
+        else:
+            fv = _finite(value)
+            if fv is None:
+                raise ValueError("遥调控制值必须为有效有限数值")
+            parsed_val = float(fv)
+            pt_chk = self.adapter.resolve_control_point(dev_type, dev_name, set_type)
+            if pt_chk is not None:
+                if pt_chk.eng_min is not None and parsed_val < pt_chk.eng_min - 1e-6:
+                    raise ValueError(f"{dev_name} 遥调值 ({parsed_val}) 低于工程下限 ({pt_chk.eng_min})")
+                if pt_chk.eng_max is not None and parsed_val > pt_chk.eng_max + 1e-6:
+                    raise ValueError(f"{dev_name} 遥调值 ({parsed_val}) 超出工程上限 ({pt_chk.eng_max})")
 
         # 读取当前量测值
         measured_val: Optional[float] = None
@@ -1533,6 +1604,8 @@ class AGCRealtimeService:
         since_rev: Optional[int] = None,
     ) -> Dict[str, Any]:
         latest_strategy = self._get_cached_latest_strategy()
+        latest_eval = self._build_strategy_evaluation(latest_strategy)
+        pending_cnt = self._pending_ack_count()
         with self.lock:
             snap = self._last_snapshot or {}
             scada_list = (snap.get("measurements") or {}).get("scada") or []
@@ -1547,6 +1620,8 @@ class AGCRealtimeService:
                 self._env_override,
                 base_load_kw=self._raw_base_load_kw,
             )
+            worker_ok = bool(self._worker_thread is not None and self._worker_thread.is_alive())
+            ack_ok = bool(self._ack_watcher_thread is not None and self._ack_watcher_thread.is_alive())
             payload: Dict[str, Any] = {
                 "model": snap.get("model", self.adapter.model_meta),
                 "clock": snap.get("clock", {}),
@@ -1573,11 +1648,14 @@ class AGCRealtimeService:
                     "age_seconds": round(self._last_age_seconds, 2),
                     "agc_db": str(self.store.path),
                     "command_channel": "scdfe_d",
-                    "pending_ack_count": len(self._pending_acks),
+                    "pending_ack_count": pending_cnt,
                     "consecutive_ack_failures": self._consecutive_ack_failures,
                     "channel_alarm": self._channel_alarm_text,
                     "valid_meas_count": valid_meas_cnt,
+                    "worker_alive": worker_ok,
+                    "ack_watcher_alive": ack_ok,
                 },
+                "evaluation": latest_eval,
                 "strategy_unchanged": strategy_unchanged,
                 "latest_strategy": None if strategy_unchanged else latest_strategy,
                 "runtime_settings": self.runtime_settings,
@@ -1588,6 +1666,477 @@ class AGCRealtimeService:
                     "control_list": (snap.get("definitions") or {}).get("control_list", []),
                 }
         return payload
+
+    def _build_strategy_evaluation(self, strategy: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+        """构造控制周期五维综合评价对象（绿电消纳、燃油替代与低碳、平衡与求解性能、安全裕度、量化评分）。"""
+        if not strategy:
+            return {
+                "ready": False,
+                "score": None,
+                "grade": "--",
+                "status": "idle",
+                "renewable": {},
+                "diesel_carbon": {},
+                "safety": {},
+                "solver": {},
+            }
+        m = strategy.get("metrics") if isinstance(strategy.get("metrics"), Mapping) else {}
+        crows = strategy.get("command_rows") if isinstance(strategy.get("command_rows"), list) else []
+
+        def _f(*keys: str, default: float = 0.0) -> float:
+            for k in keys:
+                v = _finite(m.get(k))
+                if v is not None:
+                    return float(v)
+            return default
+
+        def _f_opt(*keys: str) -> Optional[float]:
+            for k in keys:
+                v = _finite(m.get(k))
+                if v is not None:
+                    return float(v)
+            return None
+
+        load_kw = max(0.0, _f("totalLoadKw", "loadKw"))
+        ren_cur = (
+            _f_opt("totalRenewableCurrentKw", "renewableCurrentKw")
+            if _f_opt("totalRenewableCurrentKw", "renewableCurrentKw") is not None
+            else (_f("acRenewableCurrentKw") + _f("dcRenewableCurrentKw"))
+        )
+        ren_tgt = (
+            _f_opt("totalRenewableTargetKw", "renewableTarget")
+            if _f_opt("totalRenewableTargetKw", "renewableTarget") is not None
+            else (_f("acRenewableTargetKw") + _f("dcRenewableTargetKw"))
+        )
+        ren_max = max(
+            ren_cur,
+            ren_tgt,
+            _f_opt("totalRenewableMaxAvailableKw", "renewableMaxAvailableKw", "availableRenewable")
+            if _f_opt("totalRenewableMaxAvailableKw", "renewableMaxAvailableKw", "availableRenewable") is not None
+            else (_f("acRenewableMaxAvailableKw") + _f("dcRenewableMaxAvailableKw")),
+        )
+        curtail_kw = max(0.0, _f_opt("curtailKw") if _f_opt("curtailKw") is not None else max(0.0, ren_max - ren_tgt))
+
+        cur_util_pct = (min(1.0, ren_cur / ren_max) * 100.0) if ren_max > 0.05 else 100.0
+        tgt_util_pct = (min(1.0, ren_tgt / ren_max) * 100.0) if ren_max > 0.05 else 100.0
+        curtail_pct = max(0.0, 100.0 - tgt_util_pct) if ren_max > 0.05 else 0.0
+
+        el_cur = max(0.0, _f("electrolyzerCurrentKw"))
+        el_tgt = max(0.0, _f("electrolyzerTargetKw"))
+        fc_cur = max(0.0, _f("fuelCellCurrentKw"))
+        fc_tgt = max(0.0, _f("fuelCellTargetKw"))
+
+        eff_load_cur = max(0.0, load_kw + el_cur)
+        eff_load_tgt = max(0.0, load_kw + el_tgt)
+        cur_green_pct = min(100.0, ((ren_cur + fc_cur) / eff_load_cur) * 100.0) if eff_load_cur > 0.1 else 0.0
+        tgt_green_pct = min(100.0, ((ren_tgt + fc_tgt) / eff_load_tgt) * 100.0) if eff_load_tgt > 0.1 else 0.0
+
+        ch_safety_curtail = _f("renewableChargeSafetyCurtailDeliveredKw", "renewableChargeSafetyCurtailRequiredKw")
+        diesel_guard_curtail = _f("renewableDieselGuardCurtailRequestKw")
+        high_soc_curtail = _f("highSocRequiredCurtailKw")
+        if curtail_kw <= 0.1:
+            curtail_reason = "none"
+        elif ch_safety_curtail > 0.1 or bool(m.get("storageChargeDeratingActive")):
+            curtail_reason = "soc_charge_derating"
+        elif diesel_guard_curtail > 0.1 or bool(m.get("renewableRaiseBlockedByDieselGuard")):
+            curtail_reason = "diesel_min_guard"
+        elif high_soc_curtail > 0.1 or bool(m.get("socAboveUpperDeadband")):
+            curtail_reason = "high_soc_limit"
+        else:
+            curtail_reason = "ramp_or_converter_limit"
+
+        diesel_cur = max(0.0, _f("totalDieselCurrentKw", "dieselCurrentKw"))
+        diesel_tgt = max(0.0, _f("totalDieselTargetKw", "dieselTargetKw"))
+        diesel_min = max(0.0, _f("totalDieselMinKw", "dieselMinKw"))
+        diesel_cap = max(diesel_tgt, _f("dieselCapacityKw"))
+        diesel_margin = diesel_tgt - diesel_min
+        diesel_violation = max(0.0, _f("dieselPredictedViolationKw"))
+
+        # 南极高寒柴油机典型比油耗 0.245 L/kWh，CO2 排放因子 2.63 kg/L
+        clean_gen_kw = max(0.0, ren_tgt + fc_tgt)
+        fuel_saved_lph = clean_gen_kw * 0.245
+        co2_avoided_kgph = fuel_saved_lph * 2.63
+        step_fuel_delta_lph = (diesel_cur - diesel_tgt) * 0.245
+
+        st_cur = _f_opt("totalStorageCurrentKw", "storageCurrentKw")
+        if st_cur is None:
+            st_cur = _f("acStorageCurrentKw") + _f("dcStorageCurrentKw")
+        st_tgt = _f_opt("totalStorageTargetKw", "storageTarget")
+        if st_tgt is None:
+            st_tgt = _f("acStorageTargetKw") + _f("dcStorageTargetKw")
+        st_soc_raw = _f_opt("totalStorageSoc", "storageSoc")
+        st_soc_pct = round(st_soc_raw * 100.0, 1) if st_soc_raw is not None else None
+        soc_lo = _f("storageSocLowerLimit", default=0.1)
+        soc_hi = _f("storageSocUpperLimit", default=0.9)
+
+        acdc_cur = _f("acdcCurrentKw")
+        acdc_tgt = _f("acdcTargetKw")
+        acdc_cap = max(abs(acdc_tgt), _f("converterRatedCapacityKw"))
+        acdc_load_pct = round((abs(acdc_tgt) / acdc_cap) * 100.0, 1) if acdc_cap > 0.1 else 0.0
+
+        h2_soc_raw = _f_opt("hydrogenStorageSoc")
+        h2_soc_pct = round(h2_soc_raw * 100.0, 1) if h2_soc_raw is not None else None
+        h2_press = _f_opt("hydrogenStoragePressureMpa")
+        h2_lo = _f_opt("hydrogenStoragePressureLowGuardMpa")
+        h2_hi = _f_opt("hydrogenStoragePressureHighGuardMpa")
+
+        isl_diag = self._extract_island_diagnostics(strategy)
+        max_bal_delta = float(isl_diag.get("max_balance_delta_kw") or 0.0)
+        unserved_kw = max(0.0, _f("unservedKw"))
+        surplus_kw = max(0.0, _f("surplusKw"))
+
+        phases_raw = m.get("performancePhasesMs") if isinstance(m.get("performancePhasesMs"), Mapping) else {}
+        solve_ms = _finite(phases_raw.get("optimizationSolveMs"))
+        if solve_ms is None:
+            solve_ms = float(isl_diag.get("solve_ms") or 0.0)
+        topo_ms = _finite(phases_raw.get("topologyAnalysisMs")) or 0.0
+        build_ms = _finite(phases_raw.get("optimizationBuildMs")) or 0.0
+        total_ms = _finite(phases_raw.get("planTotalMs")) or max(solve_ms + topo_ms + build_ms, solve_ms)
+
+        deadband_cnt = 0
+        sat_cnt = 0
+        open_cnt = 0
+        track_cnt = 0
+        for r in crows:
+            tags = r.get("limit_tags") or []
+            st_lbl = str(r.get("status_label") or "")
+            d_st = str(r.get("device_control_state") or "closed")
+            if d_st == "open":
+                open_cnt += 1
+            elif d_st == "track":
+                track_cnt += 1
+            if "死区保持" in tags or "死区内保持" in st_lbl:
+                deadband_cnt += 1
+            if "饱和锁顶" in tags:
+                sat_cnt += 1
+
+        # 客观工程量化评分（100 分制）
+        score = 100.0
+        dq_str = str(strategy.get("data_quality") or "ok").lower()
+        disp_ok = bool(strategy.get("dispatch_allowed", True))
+        if dq_str != "ok" or not disp_ok:
+            score -= 35.0
+        if not isl_diag.get("all_success", True):
+            score -= 25.0
+        if unserved_kw > 0.1:
+            score -= min(30.0, 10.0 + unserved_kw * 0.5)
+        if max_bal_delta > 0.2:
+            score -= min(22.0, (max_bal_delta - 0.2) * 3.0)
+        if curtail_pct > 1.0:
+            score -= min(15.0, curtail_pct * 0.22)
+        if diesel_violation > 0.1:
+            score -= min(15.0, 5.0 + diesel_violation * 0.5)
+        if st_soc_raw is not None and (st_soc_raw < soc_lo - 0.01 or st_soc_raw > soc_hi + 0.01):
+            score -= 10.0
+        score = round(max(0.0, min(100.0, score)), 1)
+        grade = "A" if score >= 90.0 else ("B" if score >= 75.0 else ("C" if score >= 60.0 else "D"))
+        eval_status = "ok" if score >= 82.0 else ("warn" if score >= 60.0 else "danger")
+
+        return {
+            "ready": True,
+            "score": score,
+            "grade": grade,
+            "status": eval_status,
+            "renewable": {
+                "load_kw": round(load_kw, 2),
+                "max_available_kw": round(ren_max, 2),
+                "current_kw": round(ren_cur, 2),
+                "target_kw": round(ren_tgt, 2),
+                "delta_kw": round(ren_tgt - ren_cur, 2),
+                "cur_utilization_pct": round(cur_util_pct, 1),
+                "tgt_utilization_pct": round(tgt_util_pct, 1),
+                "utilization_gain_pct": round(tgt_util_pct - cur_util_pct, 1),
+                "cur_green_share_pct": round(cur_green_pct, 1),
+                "tgt_green_share_pct": round(tgt_green_pct, 1),
+                "green_share_gain_pct": round(tgt_green_pct - cur_green_pct, 1),
+                "curtail_kw": round(curtail_kw, 2),
+                "curtail_pct": round(curtail_pct, 1),
+                "curtail_reason": curtail_reason,
+            },
+            "diesel_carbon": {
+                "diesel_current_kw": round(diesel_cur, 2),
+                "diesel_target_kw": round(diesel_tgt, 2),
+                "diesel_delta_kw": round(diesel_tgt - diesel_cur, 2),
+                "diesel_min_kw": round(diesel_min, 2),
+                "diesel_capacity_kw": round(diesel_cap, 2),
+                "diesel_margin_kw": round(diesel_margin, 2),
+                "clean_gen_kw": round(clean_gen_kw, 2),
+                "fuel_saved_lph": round(fuel_saved_lph, 2),
+                "co2_avoided_kgph": round(co2_avoided_kgph, 2),
+                "step_fuel_delta_lph": round(step_fuel_delta_lph, 2),
+            },
+            "safety": {
+                "storage_current_kw": round(st_cur, 2),
+                "storage_target_kw": round(st_tgt, 2),
+                "storage_delta_kw": round(st_tgt - st_cur, 2),
+                "storage_soc_pct": st_soc_pct,
+                "soc_min_pct": round(soc_lo * 100.0, 1),
+                "soc_max_pct": round(soc_hi * 100.0, 1),
+                "soc_region": str(m.get("storageSocRegion") or "normal"),
+                "charge_derating_active": bool(m.get("storageChargeDeratingActive")),
+                "charge_derating_pct": round((_f("storageChargeDeratingFactor", default=1.0)) * 100.0, 1),
+                "discharge_derating_active": bool(m.get("storageDischargeDeratingActive")),
+                "discharge_derating_pct": round((_f("storageDischargeDeratingFactor", default=1.0)) * 100.0, 1),
+                "acdc_current_kw": round(acdc_cur, 2),
+                "acdc_target_kw": round(acdc_tgt, 2),
+                "acdc_capacity_kw": round(acdc_cap, 2),
+                "acdc_load_pct": acdc_load_pct,
+                "electrolyzer_current_kw": round(el_cur, 2),
+                "electrolyzer_target_kw": round(el_tgt, 2),
+                "fuel_cell_current_kw": round(fc_cur, 2),
+                "fuel_cell_target_kw": round(fc_tgt, 2),
+                "hydrogen_soc_pct": h2_soc_pct,
+                "hydrogen_pressure_mpa": round(h2_press, 3) if h2_press is not None else None,
+                "hydrogen_low_guard_mpa": round(h2_lo, 3) if h2_lo is not None else None,
+                "hydrogen_high_guard_mpa": round(h2_hi, 3) if h2_hi is not None else None,
+            },
+            "solver": {
+                "island_count": int(isl_diag.get("island_count") or 1),
+                "all_success": bool(isl_diag.get("all_success", True)),
+                "max_balance_delta_kw": round(max_bal_delta, 3),
+                "unserved_kw": round(unserved_kw, 2),
+                "surplus_kw": round(surplus_kw, 2),
+                "total_device_count": len(crows),
+                "changed_device_count": int(strategy.get("changed_count") or 0),
+                "deadband_hold_count": deadband_cnt,
+                "saturated_lock_count": sat_cnt,
+                "track_device_count": track_cnt,
+                "open_device_count": open_cnt,
+                "topology_ms": round(topo_ms, 2),
+                "build_ms": round(build_ms, 2),
+                "solve_ms": round(solve_ms, 2),
+                "total_ms": round(total_ms, 2),
+            },
+        }
+
+    def _build_strategy_comparison(
+        self,
+        candidate: Optional[Mapping[str, Any]],
+        baseline: Optional[Mapping[str, Any]],
+        *,
+        candidate_label: str = "候选方案",
+        baseline_label: str = "实时基线",
+    ) -> Optional[Dict[str, Any]]:
+        """生成两个控制策略快照之间的关键评价差值与逐台设备基准目标映射。"""
+        if not candidate or not baseline:
+            return None
+        ev_c = candidate.get("evaluation") or self._build_strategy_evaluation(candidate)
+        ev_b = baseline.get("evaluation") or self._build_strategy_evaluation(baseline)
+        if not ev_c.get("ready") or not ev_b.get("ready"):
+            return None
+
+        rc, rb = ev_c["renewable"], ev_b["renewable"]
+        dc, db = ev_c["diesel_carbon"], ev_b["diesel_carbon"]
+        sc, sb = ev_c["safety"], ev_b["safety"]
+        slc, slb = ev_c["solver"], ev_b["solver"]
+
+        base_targets: Dict[str, Dict[str, Any]] = {}
+        for r in baseline.get("command_rows") or []:
+            dt = str(r.get("dev_type") or "")
+            dn = str(r.get("dev_name") or "")
+            st = str(r.get("set_type") or ("p_ac_set" if dt == "DCACConverter" else "p_set"))
+            base_targets[f"{dt}::{dn}::{st}"] = {
+                "target_kw": _finite(r.get("target_kw")),
+                "current_kw": _finite(r.get("current_kw")),
+                "changed": bool(r.get("changed")),
+            }
+
+        diff_dev_cnt = 0
+        for r in candidate.get("command_rows") or []:
+            dt = str(r.get("dev_type") or "")
+            dn = str(r.get("dev_name") or "")
+            st = str(r.get("set_type") or ("p_ac_set" if dt == "DCACConverter" else "p_set"))
+            b_item = base_targets.get(f"{dt}::{dn}::{st}")
+            c_tgt = _finite(r.get("target_kw"))
+            b_tgt = b_item["target_kw"] if b_item else None
+            if c_tgt is not None and b_tgt is not None and abs(c_tgt - b_tgt) > 0.05:
+                diff_dev_cnt += 1
+
+        return {
+            "candidate_label": candidate_label,
+            "baseline_label": baseline_label,
+            "baseline_cycle": baseline.get("cycle"),
+            "diff_device_count": diff_dev_cnt,
+            "deltas": {
+                "score": round(float(ev_c["score"] or 0) - float(ev_b["score"] or 0), 1),
+                "utilization_pct": round(rc["tgt_utilization_pct"] - rb["tgt_utilization_pct"], 1),
+                "green_share_pct": round(rc["tgt_green_share_pct"] - rb["tgt_green_share_pct"], 1),
+                "renewable_target_kw": round(rc["target_kw"] - rb["target_kw"], 2),
+                "curtail_kw": round(rc["curtail_kw"] - rb["curtail_kw"], 2),
+                "diesel_target_kw": round(dc["diesel_target_kw"] - db["diesel_target_kw"], 2),
+                "fuel_saved_lph": round(dc["fuel_saved_lph"] - db["fuel_saved_lph"], 2),
+                "storage_target_kw": round(sc["storage_target_kw"] - sb["storage_target_kw"], 2),
+                "acdc_target_kw": round(sc["acdc_target_kw"] - sb["acdc_target_kw"], 2),
+                "electrolyzer_target_kw": round(sc["electrolyzer_target_kw"] - sb["electrolyzer_target_kw"], 2),
+                "balance_delta_kw": round(slc["max_balance_delta_kw"] - slb["max_balance_delta_kw"], 3),
+                "changed_count": int(slc["changed_device_count"] - slb["changed_device_count"]),
+            },
+            "baseline_targets": base_targets,
+        }
+
+    def compare_control_scenarios(
+        self,
+        *,
+        custom_settings: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """在同一帧实时遥测快照上无副作用横向对比多套控制参数方案（当前/待试 vs 标准 vs 激进消纳 vs 保守保护）。"""
+        snapshot = self.refresh_telemetry()
+        with self.lock:
+            cur_settings = self.settings
+            cur_preset = self.preset
+            age_seconds = self._last_age_seconds
+            topo_ctx = self._topology_ctx
+            base_mem = copy.deepcopy(self._runtime_memory)
+            env_ov = dict(self._env_override)
+            raw_env = dict(self._raw_environment)
+            raw_load = self._raw_base_load_kw
+
+        coupling = compute_antarctic_coupling(raw_env, env_ov, base_load_kw=raw_load)
+        device_configs_map = self._apply_antarctic_coupling_to_device_configs(
+            self._load_effective_device_configs_map(), coupling
+        )
+
+        active_settings = cur_settings.updated(dict(custom_settings)) if custom_settings else cur_settings
+        active_settings.validate()
+
+        scenario_defs: List[Tuple[str, str, RenewableControlSettings]] = [
+            ("current", custom_settings and "custom" or cur_preset, active_settings),
+            ("standard", "standard", RenewableControlSettings().updated(STRATEGY_PRESETS["standard"])),
+            (
+                "aggressive_renewable",
+                "aggressive_renewable",
+                RenewableControlSettings().updated(STRATEGY_PRESETS["aggressive_renewable"]),
+            ),
+            (
+                "conservative_protection",
+                "conservative_protection",
+                RenewableControlSettings().updated(STRATEGY_PRESETS["conservative_protection"]),
+            ),
+        ]
+
+        scenarios_out: List[Dict[str, Any]] = []
+        dev_rows_acc: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        dev_order: List[Tuple[str, str, str]] = []
+        ref_eval: Optional[Dict[str, Any]] = None
+
+        for sc_key, sc_preset, sc_settings in scenario_defs:
+            plan_snap = self._inject_realtime_step_horizon(snapshot, sc_settings)
+            plan = calculate_renewable_control_plan(
+                plan_snap,
+                sc_settings,
+                data_source="remote",
+                snapshot_age_seconds=age_seconds,
+                topology_static_context=topo_ctx,
+                runtime_memory=copy.deepcopy(base_mem),
+                device_configs=device_configs_map,
+            )
+            perf_phases = ((plan.get("performanceDiagnostics") or {}).get("phasesMs"))
+            if isinstance(perf_phases, Mapping) and isinstance(plan.get("metrics"), dict):
+                plan["metrics"]["performancePhasesMs"] = dict(perf_phases)
+            crows = list(plan.get("commandRows") or [])
+            dq = plan.get("dataQuality") if isinstance(plan.get("dataQuality"), Mapping) else {}
+            norm_rows: List[Dict[str, Any]] = []
+            changed_cnt = 0
+            for crow in crows:
+                dt = str(crow.get("dev_type", ""))
+                dn = str(crow.get("dev_name", ""))
+                st = str(crow.get("set_type") or ("p_ac_set" if dt == "DCACConverter" else "p_set"))
+                cur_kw = _finite(crow.get("currentKw"))
+                tgt_kw = _finite(crow.get("targetKw", crow.get("commandKw")))
+                avail_kw = _finite(crow.get("weatherAvailableKw", crow.get("availableKw", crow.get("capacityKw"))))
+                chg = bool(crow.get("strategyTargetChanged"))
+                if chg:
+                    changed_cnt += 1
+                meta = enrich_strategy_command_meta(crow, avail_kw)
+                norm_rows.append(
+                    {
+                        "category": str(crow.get("category", "")),
+                        "dev_type": dt,
+                        "dev_name": dn,
+                        "set_type": st,
+                        "device_control_state": str(crow.get("deviceControlState") or "closed"),
+                        "current_kw": cur_kw,
+                        "available_kw": avail_kw,
+                        "target_kw": tgt_kw,
+                        "changed": chg,
+                        "limit_tags": meta["limit_tags"],
+                        "status_label": str(crow.get("statusLabel", "")),
+                    }
+                )
+                d_key = (dt, dn, st)
+                if d_key not in dev_rows_acc:
+                    dev_order.append(d_key)
+                    dev_rows_acc[d_key] = {
+                        "category": str(crow.get("category", "")),
+                        "dev_type": dt,
+                        "dev_name": dn,
+                        "set_type": st,
+                        "current_kw": cur_kw,
+                        "available_kw": avail_kw,
+                        "targets": {},
+                    }
+                dev_rows_acc[d_key]["targets"][sc_key] = round(tgt_kw, 2) if tgt_kw is not None else None
+
+            strat_like = {
+                "data_quality": str(dq.get("status", "ok")),
+                "dispatch_allowed": bool(dq.get("dispatchAllowed", True)),
+                "changed_count": changed_cnt,
+                "metrics": plan.get("metrics") or {},
+                "command_rows": norm_rows,
+            }
+            ev = self._build_strategy_evaluation(strat_like)
+            if ref_eval is None:
+                ref_eval = ev
+            vs_cur = None
+            if ref_eval is not None and sc_key != "current":
+                vs_cur = {
+                    "score": round(float(ev["score"] or 0) - float(ref_eval["score"] or 0), 1),
+                    "utilization_pct": round(
+                        ev["renewable"]["tgt_utilization_pct"] - ref_eval["renewable"]["tgt_utilization_pct"], 1
+                    ),
+                    "curtail_kw": round(ev["renewable"]["curtail_kw"] - ref_eval["renewable"]["curtail_kw"], 2),
+                    "diesel_target_kw": round(
+                        ev["diesel_carbon"]["diesel_target_kw"] - ref_eval["diesel_carbon"]["diesel_target_kw"], 2
+                    ),
+                    "storage_target_kw": round(
+                        ev["safety"]["storage_target_kw"] - ref_eval["safety"]["storage_target_kw"], 2
+                    ),
+                    "fuel_saved_lph": round(
+                        ev["diesel_carbon"]["fuel_saved_lph"] - ref_eval["diesel_carbon"]["fuel_saved_lph"], 2
+                    ),
+                }
+            scenarios_out.append(
+                {
+                    "key": sc_key,
+                    "preset": sc_preset,
+                    "settings_brief": {
+                        "step_coefficient": sc_settings.step_coefficient,
+                        "storage_step_ratio": sc_settings.storage_step_ratio,
+                        "soc_deadband": sc_settings.soc_deadband,
+                        "curtail_weight": sc_settings.optimization_renewable_curtailment_weight,
+                        "diesel_weight": sc_settings.optimization_diesel_output_weight,
+                    },
+                    "evaluation": ev,
+                    "vs_current": vs_cur,
+                }
+            )
+
+        matrix_rows: List[Dict[str, Any]] = []
+        for d_key in dev_order:
+            entry = dev_rows_acc[d_key]
+            vals = [v for v in entry["targets"].values() if v is not None]
+            spread = round(max(vals) - min(vals), 2) if len(vals) >= 2 else 0.0
+            entry["spread_kw"] = spread
+            matrix_rows.append(entry)
+        matrix_rows.sort(key=lambda r: (-float(r["spread_kw"]), r["category"], r["dev_name"]))
+
+        return {
+            "ok": True,
+            "sampled_at": str((snapshot.get("measurement_clock") or {}).get("timestamp") or _now_iso()),
+            "antarctic_coupling": coupling,
+            "scenarios": scenarios_out,
+            "device_matrix": matrix_rows,
+        }
 
     def _extract_island_diagnostics(self, strategy: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
         """提取拓扑孤岛优化与功率平衡诊断摘要，供人机状态灯展示。"""
@@ -1655,16 +2204,34 @@ class AGCRealtimeService:
         }
 
     def get_strategy_cycle_payload(self, cycle: Optional[int] = None) -> Dict[str, Any]:
-        """查询指定历史周期（或最新周期）的控制策略快照与拓扑孤岛诊断。"""
+        """查询指定历史周期（或最新周期）的控制策略快照、综合评价及与当前实时基线的对比。"""
         strategy = self.store.get_strategy_by_cycle(cycle)
+        eval_res = self._build_strategy_evaluation(strategy)
+        if strategy is not None:
+            strategy["evaluation"] = eval_res
+        latest = self._get_cached_latest_strategy()
+        comp = None
+        if strategy is not None and latest is not None and strategy.get("cycle") != latest.get("cycle"):
+            comp = self._build_strategy_comparison(
+                strategy,
+                latest,
+                candidate_label=f"周期 #{strategy['cycle']}",
+                baseline_label=f"实时 #{latest['cycle']}",
+            )
         return {
             "ok": strategy is not None,
             "strategy": strategy,
+            "evaluation": eval_res,
+            "comparison": comp,
             "island_diagnostics": self._extract_island_diagnostics(strategy),
         }
 
     def get_agc_control_payload(self) -> Dict[str, Any]:
         latest = self._get_cached_latest_strategy()
+        eval_res = self._build_strategy_evaluation(latest)
+        if latest is not None and "evaluation" not in latest:
+            latest = {**latest, "evaluation": eval_res}
+        pending_cnt = self._pending_ack_count()
         with self.lock:
             env = (self._last_snapshot or {}).get("environment", {})
             coupling = compute_antarctic_coupling(
@@ -1688,10 +2255,11 @@ class AGCRealtimeService:
                 "scada_error": self._last_scada_error,
                 "agc_db": str(self.store.path),
                 "command_channel": "scdfe_d",
-                "pending_ack_count": len(self._pending_acks),
+                "pending_ack_count": pending_cnt,
                 "consecutive_ack_failures": self._consecutive_ack_failures,
                 "channel_alarm": self._channel_alarm_text,
                 "island_diagnostics": self._extract_island_diagnostics(latest),
+                "evaluation": eval_res,
                 "latest": latest,
             }
 
@@ -1708,7 +2276,7 @@ class AGCRealtimeService:
             for m in snap.get("measurements", {}).get("scada", []):
                 if int(m.get("valid", 0)) == 1 and m.get("value") is not None:
                     meas_map[(str(m["dev_type"]), str(m["dev_name"]), str(m["meas_type"]))] = float(m["value"])
-        latest = self.store.get_latest_strategy()
+        latest = self._get_cached_latest_strategy()
         strat_by_key: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
         if latest:
             for r in latest.get("command_rows") or []:
@@ -1735,10 +2303,10 @@ class AGCRealtimeService:
                 if cur_val is None:
                     cur_val = meas_map.get((d_type, d_name, "RUN_STAT"))
             else:
-                cur_val = (
-                    meas_map.get((d_type, d_name, "P_AC" if s_type == "p_ac_set" else ("P_DC" if s_type == "p_dc_set" else "P_GEN")))
-                    or meas_map.get((d_type, d_name, "P_LOAD"))
-                )
+                primary_mt = "P_AC" if s_type == "p_ac_set" else ("P_DC" if s_type == "p_dc_set" else "P_GEN")
+                cur_val = meas_map.get((d_type, d_name, primary_mt))
+                if cur_val is None:
+                    cur_val = meas_map.get((d_type, d_name, "P_LOAD"))
             cmd_val = (
                 lrec["command_value"]
                 if lrec is not None
@@ -1777,7 +2345,7 @@ class AGCRealtimeService:
                 yt_rows.append(entry)
         return {
             "command_channel": "scdfe_d",
-            "pending_ack_count": len(self._pending_acks),
+            "pending_ack_count": self._pending_ack_count(),
             "yk": yk_rows,
             "yt": yt_rows,
             "recent_records": recent_records[:100],
@@ -1821,7 +2389,7 @@ class AGCRealtimeService:
         with self.lock:
             snap = self._last_snapshot or {}
             settings = self.settings
-        latest = self.store.get_latest_strategy()
+        latest = self._get_cached_latest_strategy()
         strat_by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
         if latest:
             for r in latest.get("command_rows") or []:
@@ -2373,7 +2941,7 @@ class AGCRealtimeService:
             self._consecutive_ack_failures = 0
             self._channel_alarm_text = ""
             self._status_text = f"已紧急停控（退回开环）：{reason}"
-            self.store.save_control_mode("open", False)
+        self.store.save_control_mode("open", False)
         self.store.append_control_log(
             level="error",
             event_type="emergency_stop",
@@ -2442,14 +3010,20 @@ class AGCRealtimeService:
 
         points_out: List[Dict[str, Any]] = []
         abs_errors: List[float] = []
+        signed_errors: List[float] = []
         sq_errors: List[float] = []
+        tol_kw = max(1.0, float((cfg or {}).get("control_deadband") or 0.0), 1.5)
+        pass_cnt = 0
 
         for r in rows:
             rec_at = str(r.get("recorded_at") or "")
-            time_part = rec_at.split("T", 1)[1] if "T" in rec_at else rec_at[-8:]
+            raw_time = rec_at.split("T", 1)[1] if "T" in rec_at else rec_at[-8:]
+            clean_time = raw_time.split("+", 1)[0].split("Z", 1)[0]
+            if "-" in clean_time and clean_time.count(":") >= 2:
+                clean_time = clean_time.split("-", 1)[0]
             preset_val: Optional[float] = None
-            if curve is not None and ":" in time_part:
-                parts = time_part.split(":")
+            if curve is not None and ":" in clean_time:
+                parts = clean_time.split(":")
                 try:
                     hh = int(parts[0])
                     mm = int(parts[1])
@@ -2464,13 +3038,16 @@ class AGCRealtimeService:
             err_v: Optional[float] = None
             if cur_v is not None and ref_v is not None:
                 err_v = cur_v - ref_v
+                signed_errors.append(err_v)
                 abs_errors.append(abs(err_v))
                 sq_errors.append(err_v * err_v)
+                if abs(err_v) <= tol_kw:
+                    pass_cnt += 1
             points_out.append(
                 {
                     "cycle": int(r.get("cycle") or 0),
                     "recorded_at": rec_at,
-                    "time_label": time_part[:8],
+                    "time_label": clean_time[:8],
                     "current_kw": round(cur_v, 3) if cur_v is not None else None,
                     "target_kw": round(tgt_v, 3) if tgt_v is not None else None,
                     "preset_kw": round(preset_val, 3) if preset_val is not None else None,
@@ -2487,6 +3064,9 @@ class AGCRealtimeService:
             "mae_kw": round(sum(abs_errors) / n_err, 3) if n_err else None,
             "rmse_kw": round(math.sqrt(sum(sq_errors) / n_err), 3) if n_err else None,
             "max_error_kw": round(max(abs_errors), 3) if n_err else None,
+            "bias_kw": round(sum(signed_errors) / n_err, 3) if n_err else None,
+            "tolerance_kw": round(tol_kw, 2),
+            "pass_rate_pct": round((pass_cnt / n_err) * 100.0, 1) if n_err else None,
             "reference_mode": "preset_curve" if (control_state == "track" and curve is not None) else "agc_target",
         }
         return {

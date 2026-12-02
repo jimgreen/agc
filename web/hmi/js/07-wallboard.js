@@ -3,7 +3,6 @@
 let wbTrendWindow = 60;
 let wbTrendCache = null;
 let wbLogsBriefCache = [];
-let wbHoverRatio = null;
 let wbEnvFormDirty = false;
 
 const WB_ANTARCTIC_PRESETS = {
@@ -230,13 +229,14 @@ function renderWallboardPage() {
   const env = snap.environment || {};
   const cpl = snap.antarctic_coupling || (AGCState.control && AGCState.control.antarctic_coupling) || {};
   const latest = snap.latest_strategy || (AGCState.control && AGCState.control.latest) || null;
+  const ev = (latest && latest.evaluation) || snap.evaluation || (AGCState.control && AGCState.control.evaluation) || null;
   const m = (latest && latest.metrics) || {};
   const rows = (latest && latest.command_rows) || [];
   const scada = (snap.measurements && snap.measurements.scada) || [];
   const settings = (AGCState.control && AGCState.control.settings) || {};
   const diag = (AGCState.control && AGCState.control.island_diagnostics) || {};
 
-  // 1. 核心功率与绿电指标推导
+  // 1. 核心功率与绿电指标推导（优先对齐计算后台标准化评价输出）
   let acLoadKw = m.acLoadKw;
   let dcLoadKw = m.dcLoadKw;
   let loadKw = m.loadKw;
@@ -258,7 +258,8 @@ function renderWallboardPage() {
   const renCur = acWindCur + dcWindCur + acPvCur + dcPvCur;
   const renTgt = acWindTgt + dcWindTgt + acPvTgt + dcPvTgt;
   const renMax = Number(m.acRenewableMaxAvailableKw || 0) + Number(m.dcRenewableMaxAvailableKw || 0);
-  const renUtil = renMax > 0.5 ? Math.min(100, (renTgt / renMax) * 100) : (renCur > 0.1 ? 100 : 0);
+  const fallbackUtil = renMax > 0.5 ? Math.min(100, (renTgt / renMax) * 100) : (renCur > 0.1 ? 100 : 0);
+  const renUtil = ev && ev.ready && ev.renewable ? Number(ev.renewable.tgt_utilization_pct ?? fallbackUtil) : fallbackUtil;
 
   const acStCur = Number(m.acStorageCurrentKw || 0);
   const dcStCur = Number(m.dcStorageCurrentKw || 0);
@@ -280,7 +281,9 @@ function renderWallboardPage() {
   const h2Soc = pctRatio(m.hydrogenStorageSoc);
 
   const totalSupply = Math.max(0.01, renCur + Math.max(0, dieselCur) + Math.max(0, stCur) + Math.max(0, fcCur));
-  const greenShare = Math.min(100, (renCur / totalSupply) * 100);
+  const fallbackShare = Math.min(100, ((renCur + Math.max(0, fcCur)) / totalSupply) * 100);
+  const greenShare = ev && ev.ready && ev.renewable ? Number(ev.renewable.tgt_green_share_pct ?? fallbackShare) : fallbackShare;
+  const fuelSavedLph = ev && ev.ready && ev.diesel_carbon ? Number(ev.diesel_carbon.fuel_saved_lph || 0) : Math.max(0, renTgt + Math.max(0, fcCur)) * 0.245;
 
   const changedCnt = rows.filter((r) => r.changed).length;
   const pendingCnt = rows.filter((r) => r.dispatch_status === "pending").length;
@@ -300,7 +303,7 @@ function renderWallboardPage() {
   document.getElementById("wbKpiHydroSub").textContent = `kW · ${fmtNum(h2Press, 2)}MPa`;
   document.getElementById("wbKpiDispatch").textContent = `${changedCnt} / ${rows.length}`;
   document.getElementById("wbKpiAck").textContent = agc.loop_mode === "closed"
-    ? (pendingCnt > 0 ? `⏳ ${pendingCnt}` : `✓ ${okCnt}`)
+    ? (pendingCnt > 0 ? `◷ ${pendingCnt}` : `✓ ${okCnt}`)
     : (cpl.override_active ? `✦ ${t("wb.srcSim")}` : `◌ ${t("mode.open")}`);
 
   // 3. 左上：南极极端气象与多能耦合舱
@@ -315,6 +318,8 @@ function renderWallboardPage() {
     agc,
     cpl,
     diag,
+    ev,
+    fuelSavedLph,
     loadKw,
     acLoadKw,
     dcLoadKw,
@@ -600,16 +605,18 @@ function renderWallboardCockpitSvg(ctx) {
   const maxRes = ctx.diag && ctx.diag.islands && ctx.diag.islands.length
     ? Math.max(...ctx.diag.islands.map((i) => Math.abs(Number(i.max_balance_delta_kw || 0))))
     : 0;
+  const gradeTag = ctx.ev && ctx.ev.ready ? `  ·  ${ctx.ev.grade}` : "";
+  const fuelTag = Number.isFinite(ctx.fuelSavedLph) && ctx.fuelSavedLph > 0.05 ? ` · -${fmtNum(ctx.fuelSavedLph, 1)}L/h` : "";
   document.getElementById("wbCenterBanner").textContent =
     `${cpl.override_active ? `✦ ${t("wb.srcSim")} · ` : ""}${wMeta.txt} ${fmtNum(cpl.wind_speed, 1)}m/s · ${lMeta.txt} · ❄ ${fmtNum(cpl.wind_chill_c, 1)}°C`;
   document.getElementById("wbCoreMain").textContent =
-    `✨ ${fmtNum(ctx.renUtil, 1)}%  ·  🌱 ${fmtNum(ctx.greenShare, 1)}%`;
+    `✦ ${fmtNum(ctx.renUtil, 1)}%  ·  ◈ ${fmtNum(ctx.greenShare, 1)}%${gradeTag}`;
   document.getElementById("wbCoreSub").textContent =
-    `#${ctx.agc.cycle || 0} · ΔP ${fmtNum(maxRes, 2)} kW${ctx.diag?.solve_ms ? ` · ${ctx.diag.solve_ms}ms` : ""}`;
+    `#${ctx.agc.cycle || 0} · ΔP ${fmtNum(maxRes, 2)} kW${fuelTag}${ctx.diag?.solve_ms ? ` · ${ctx.diag.solve_ms}ms` : ""}`;
 
   const loadSafe = Math.max(0.01, Number(ctx.loadKw || 0));
   const thPct = Number(cpl.load_thermal_pct || 0);
-  const thSuffix = Math.abs(thPct) > 0.1 ? ` · 🔥${thPct >= 0 ? "+" : ""}${thPct}%` : "";
+  const thSuffix = Math.abs(thPct) > 0.1 ? ` · △${thPct >= 0 ? "+" : ""}${thPct}%` : "";
   const dcLoadPct = `◔ ${fmtNum((Number(ctx.dcLoadKw || 0) / loadSafe) * 100, 1)}%${thSuffix}`;
   const acLoadPct = `◔ ${fmtNum((Number(ctx.acLoadKw || 0) / loadSafe) * 100, 1)}%${thSuffix}`;
 
@@ -802,7 +809,7 @@ function renderWallboardDecisionStream() {
     const icingPct = Math.round(Number(cpl.icing_ratio || 0) * 100);
     const bessCap = Number(cpl.bess_cold_pct ?? 100);
     const isExtreme = cpl.wind_regime === "katabatic_cutout" || cpl.wind_regime === "calm_cutin" || bessCap < 90 || icingPct >= 15;
-    polarBanner = `<div class="wb-stream-item ${isExtreme ? "is-warn" : "is-ok"}">❄ ${wMeta.txt} (${fmtNum(cpl.wind_speed, 1)}m/s) · ${lMeta.txt} (${fmtNum(cpl.solar_irradiance, 0)}W/m²) · ❄${fmtNum(cpl.wind_chill_c, 1)}°C · ◈${fmtNum(bessCap, 0)}%${icingPct > 0 ? ` · 🧊-${icingPct}%` : ""}${Math.abs(Number(cpl.thermal_delta_kw || 0)) > 0.1 ? ` · 🔥${cpl.thermal_delta_kw >= 0 ? "+" : ""}${fmtNum(cpl.thermal_delta_kw, 1)}kW` : ""}</div>`;
+    polarBanner = `<div class="wb-stream-item ${isExtreme ? "is-warn" : "is-ok"}">❄ ${wMeta.txt} (${fmtNum(cpl.wind_speed, 1)}m/s) · ${lMeta.txt} (${fmtNum(cpl.solar_irradiance, 0)}W/m²) · ${fmtNum(cpl.wind_chill_c, 1)}°C · ◈${fmtNum(bessCap, 0)}%${icingPct > 0 ? ` · ❄-${icingPct}%` : ""}${Math.abs(Number(cpl.thermal_delta_kw || 0)) > 0.1 ? ` · △${cpl.thermal_delta_kw >= 0 ? "+" : ""}${fmtNum(cpl.thermal_delta_kw, 1)}kW` : ""}</div>`;
   }
 
   const lines = (latest && latest.summary_lines) || (latest && latest.decision_detail) || [];
@@ -849,6 +856,7 @@ function renderWallboardTrendChart() {
   const canvas = document.getElementById("wbTrendCanvas");
   const legEl = document.getElementById("wbTrendLegend");
   const tipEl = document.getElementById("wbTrendTooltip");
+  if (tipEl) tipEl.hidden = true;
   if (!canvas) return;
 
   const defs = getWallboardSeriesDefs();
@@ -861,12 +869,15 @@ function renderWallboardTrendChart() {
   }
 
   const pts = (wbTrendCache && wbTrendCache.points) || (AGCState.trendData && AGCState.trendData.points) || [];
-  const labels = pts.map((p) => String(p.sample_timestamp || p.recorded_at || "").slice(-8));
+  const labels = typeof formatTrendAxisLabels === "function"
+    ? formatTrendAxisLabels(pts, wbTrendWindow)
+    : pts.map((p) => String(p.sample_timestamp || p.recorded_at || "").slice(-8));
   const series = defs.map((d) => ({
     label: d.label,
     color: d.color,
     dashed: Boolean(d.dashed),
     axis: d.axis,
+    unit: d.unit,
     values: pts.map((p) => {
       const v = p[d.key];
       if (v === null || v === undefined) return null;
@@ -885,42 +896,6 @@ function renderWallboardTrendChart() {
       onClick: () => document.getElementById("wbQuickCalcBtn")?.click()
     }
   });
-
-  if (wbHoverRatio !== null && pts.length > 0 && tipEl) {
-    const rect = (canvas.parentElement || canvas).getBoundingClientRect();
-    const width = Math.max(260, Math.floor(rect.width || 600));
-    const height = Math.max(120, Math.floor(rect.height || 220));
-    const padL = 58;
-    const padR = 54;
-    const padT = 16;
-    const padB = 28;
-    const plotW = Math.max(40, width - padL - padR);
-    const idx = Math.max(0, Math.min(pts.length - 1, Math.round(wbHoverRatio * (pts.length - 1))));
-    const x = pts.length === 1 ? padL + plotW / 2 : padL + (idx / (pts.length - 1)) * plotW;
-
-    const pal = chartThemePalette();
-    const ctx = canvas.getContext("2d");
-    ctx.save();
-    ctx.strokeStyle = pal.crosshair;
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 3]);
-    ctx.beginPath();
-    ctx.moveTo(x, padT);
-    ctx.lineTo(x, height - padB);
-    ctx.stroke();
-    ctx.restore();
-
-    tipEl.hidden = false;
-    const linesHtml = defs.map((d, i) => {
-      const val = series[i].values[idx];
-      return `<div style="display:flex;justify-content:space-between;gap:10px;"><span style="color:${d.color}">${escapeHtml(d.label)}</span><strong>${fmtNum(val, 1)} ${d.unit}</strong></div>`;
-    }).join("");
-    tipEl.innerHTML = `<div style="margin-bottom:2px;color:var(--text-secondary)">${escapeHtml(labels[idx] || "--")}</div>${linesHtml}`;
-    const tipLeft = x > width * 0.62 ? Math.max(8, x - 178) : Math.min(width - 178, x + 10);
-    tipEl.style.left = `${Math.round(tipLeft)}px`;
-  } else if (tipEl) {
-    tipEl.hidden = true;
-  }
 }
 
 function bindWallboardEvents() {
@@ -1039,29 +1014,4 @@ function bindWallboardEvents() {
       refreshWallboardExtraData();
     });
   });
-
-  // 大屏趋势 Canvas 十字准星悬停交互
-  const canvas = document.getElementById("wbTrendCanvas");
-  if (canvas) {
-    canvas.addEventListener("mousemove", (ev) => {
-      const rect = canvas.getBoundingClientRect();
-      const padL = 58;
-      const padR = 54;
-      const plotW = Math.max(40, rect.width - padL - padR);
-      const relX = ev.clientX - rect.left - padL;
-      if (relX < -4 || relX > plotW + 4) {
-        if (wbHoverRatio !== null) {
-          wbHoverRatio = null;
-          renderWallboardTrendChart();
-        }
-        return;
-      }
-      wbHoverRatio = Math.max(0, Math.min(1, relX / plotW));
-      renderWallboardTrendChart();
-    });
-    canvas.addEventListener("mouseleave", () => {
-      wbHoverRatio = null;
-      renderWallboardTrendChart();
-    });
-  }
 }

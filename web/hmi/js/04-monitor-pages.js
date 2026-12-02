@@ -1,6 +1,14 @@
 // 电网模型、实时量测、控制指令（含人工遥控/遥调）、曲线查询、运行参数与运行日志页面
 let measValueSortMode = ""; // "" | "desc" | "asc"
+let measFilteredCache = [];
 let runtimeLatestLogsCache = [];
+let _measTraceReqSeq = 0;
+let _measTraceCache = null;
+let _cmdTraceReqSeq = 0;
+let _cmdTraceCache = null;
+let _curvePageReqSeq = 0;
+let _runtimeLogReqSeq = 0;
+let _runtimeLogDebounceTimer = null;
 
 async function jumpToDeviceTrackingAudit(devType, devName, setType = "p_set") {
   curveViewMode = "device";
@@ -139,6 +147,7 @@ function renderMeasurementsPage() {
     if (kw && !String(m.dev_name).toLowerCase().includes(kw) && !String(m.meas_type).toLowerCase().includes(kw)) return false;
     return true;
   });
+  measFilteredCache = filtered;
 
   const wrap = document.getElementById("measTableWrap");
   if (!filtered.length) {
@@ -232,26 +241,20 @@ function renderMeasurementsPage() {
   });
 }
 
-async function refreshMeasurementTrace() {
-  const sel = AGCState.selectedMeas;
+function redrawCachedMeasurementTrace() {
   const canvas = document.getElementById("measTraceCanvas");
-  const titleEl = document.getElementById("measTraceTitle");
-  if (!sel || !canvas) return;
+  const sel = AGCState.selectedMeas;
+  if (!canvas || !sel) return;
+  const pts = (_measTraceCache && _measTraceCache.points) || [];
   const win = Number(document.getElementById("measTraceWindow")?.value || 60);
-  if (titleEl) titleEl.textContent = `${sel.dev_name} · ${sel.meas_type}`;
-  const qs = new URLSearchParams({
-    dev_type: sel.dev_type,
-    dev_name: sel.dev_name,
-    meas_type: sel.meas_type,
-    window: String(win)
-  });
-  const data = await apiGet(`/api/measurements/trace?${qs.toString()}`);
-  const pts = data.points || [];
   const snapVal = sel.meas_type === "SOC"
     ? fmtPct(sel.value)
     : `${fmtNum(sel.value, 2)} ${sel.unit || ""}`.trim();
+  const labels = typeof formatTrendAxisLabels === "function"
+    ? formatTrendAxisLabels(pts, win)
+    : pts.map((p) => p.label || "");
   drawLineChart(canvas, {
-    labels: pts.map((p) => p.label || ""),
+    labels,
     series: [{
       label: sel.meas_type,
       values: pts.map((p) => (sel.meas_type === "SOC" && p.v <= 1.5 ? p.v * 100 : p.v)),
@@ -260,6 +263,30 @@ async function refreshMeasurementTrace() {
     leftUnit: sel.meas_type === "SOC" ? "%" : (sel.unit || ""),
     emptyText: `${t("empty.noMeasRoll")} · ${sel.meas_type} = ${snapVal}`
   });
+}
+
+async function refreshMeasurementTrace() {
+  const sel = AGCState.selectedMeas;
+  const canvas = document.getElementById("measTraceCanvas");
+  const titleEl = document.getElementById("measTraceTitle");
+  if (!sel || !canvas) return;
+  const seq = ++_measTraceReqSeq;
+  const win = Number(document.getElementById("measTraceWindow")?.value || 60);
+  if (titleEl) titleEl.textContent = `${sel.dev_name} · ${sel.meas_type}`;
+  const qs = new URLSearchParams({
+    dev_type: sel.dev_type,
+    dev_name: sel.dev_name,
+    meas_type: sel.meas_type,
+    window: String(win)
+  });
+  try {
+    const data = await apiGet(`/api/measurements/trace?${qs.toString()}`);
+    if (seq !== _measTraceReqSeq) return;
+    _measTraceCache = data;
+    redrawCachedMeasurementTrace();
+  } catch (_e) {
+    if (seq === _measTraceReqSeq) redrawCachedMeasurementTrace();
+  }
 }
 
 // ==================== 6. 控制指令（YT / YK & 人工操作） ====================
@@ -396,7 +423,7 @@ function renderCommandsPage() {
   if (ackBadge) {
     const pCnt = Number(data.pending_ack_count || 0);
     ackBadge.hidden = pCnt <= 0;
-    ackBadge.textContent = `⏳ ${pCnt}`;
+    ackBadge.textContent = `◷ ${pCnt}`;
   }
   const rows = AGCState.cmdKind === "yk" ? (data.yk || []) : (data.yt || []);
   const treeFilter = document.getElementById("cmdTreeFilter")?.value || "";
@@ -500,26 +527,20 @@ function renderCommandsPage() {
   });
 }
 
-async function refreshCommandTrace() {
+function redrawCachedCommandTrace() {
   const sel = AGCState.selectedCmd;
   const canvas = document.getElementById("cmdTraceCanvas");
-  const titleEl = document.getElementById("cmdTraceTitle");
   if (!sel || !canvas) return;
+  const pts = (_cmdTraceCache && _cmdTraceCache.points) || [];
   const win = Number(document.getElementById("cmdTraceWindow")?.value || 60);
-  if (titleEl) titleEl.textContent = `${sel.dev_name} · ${sel.set_type}`;
-  const qs = new URLSearchParams({
-    dev_type: sel.dev_type,
-    dev_name: sel.dev_name,
-    set_type: sel.set_type,
-    window: String(win)
-  });
-  const data = await apiGet(`/api/commands/trace?${qs.toString()}`);
-  const pts = data.points || [];
+  const labels = typeof formatTrendAxisLabels === "function"
+    ? formatTrendAxisLabels(pts, win)
+    : pts.map((p) => (p.issued_at || "").slice(11, 19));
   drawLineChart(canvas, {
-    labels: pts.map((p) => (p.issued_at || "").slice(11, 19)),
+    labels,
     series: [
-      { label: "控制值", values: pts.map((p) => p.command_value), unit: sel.unit || "" },
-      { label: "实时值", values: pts.map((p) => p.measured_value), unit: sel.unit || "", dashed: true }
+      { label: t("lbl.target"), values: pts.map((p) => p.command_value), unit: sel.unit || "" },
+      { label: t("lbl.current"), values: pts.map((p) => p.measured_value), unit: sel.unit || "", dashed: true }
     ],
     leftUnit: sel.unit || "",
     emptyText: t("empty.noCmdTrace"),
@@ -530,6 +551,30 @@ async function refreshCommandTrace() {
   });
 }
 
+async function refreshCommandTrace() {
+  const sel = AGCState.selectedCmd;
+  const canvas = document.getElementById("cmdTraceCanvas");
+  const titleEl = document.getElementById("cmdTraceTitle");
+  if (!sel || !canvas) return;
+  const seq = ++_cmdTraceReqSeq;
+  const win = Number(document.getElementById("cmdTraceWindow")?.value || 60);
+  if (titleEl) titleEl.textContent = `${sel.dev_name} · ${sel.set_type}`;
+  const qs = new URLSearchParams({
+    dev_type: sel.dev_type,
+    dev_name: sel.dev_name,
+    set_type: sel.set_type,
+    window: String(win)
+  });
+  try {
+    const data = await apiGet(`/api/commands/trace?${qs.toString()}`);
+    if (seq !== _cmdTraceReqSeq) return;
+    _cmdTraceCache = data;
+    redrawCachedCommandTrace();
+  } catch (_e) {
+    if (seq === _cmdTraceReqSeq) redrawCachedCommandTrace();
+  }
+}
+
 // ==================== 7. 曲线查询（系统趋势 + 单设备三线跟踪考核） ====================
 let curveViewMode = "system"; // "system" | "device"
 let curveDeviceListCache = [];
@@ -537,9 +582,11 @@ let curveSelectedDevice = null; // { dev_type, dev_name, set_type }
 let curveTrackingData = null;
 
 async function refreshCurvesPage() {
+  const seq = ++_curvePageReqSeq;
   if (curveViewMode === "device") {
     if (!curveDeviceListCache.length) {
       const cfgRes = await apiGet("/api/device-configs");
+      if (seq !== _curvePageReqSeq) return;
       curveDeviceListCache = cfgRes.items || [];
     }
     if (!curveSelectedDevice && curveDeviceListCache.length) {
@@ -553,7 +600,9 @@ async function refreshCurvesPage() {
         window: String(AGCState.curveWindow),
         limit: "600"
       });
-      curveTrackingData = await apiGet(`/api/agc/device-tracking?${qs.toString()}`);
+      const data = await apiGet(`/api/agc/device-tracking?${qs.toString()}`);
+      if (seq !== _curvePageReqSeq) return;
+      curveTrackingData = data;
     } else {
       curveTrackingData = null;
     }
@@ -563,6 +612,7 @@ async function refreshCurvesPage() {
   const qs = new URLSearchParams({ window: String(AGCState.curveWindow), limit: "600" });
   if (AGCState.curveEndMs) qs.set("end_epoch_ms", String(AGCState.curveEndMs));
   const data = await apiGet(`/api/agc/trend?${qs.toString()}`);
+  if (seq !== _curvePageReqSeq) return;
   AGCState.curveQueryData = data;
   renderCurvesPage();
 }
@@ -626,9 +676,12 @@ function renderCurvesPage() {
         };
       } else if (st && st.valid_error_count > 0) {
         statsBadge.hidden = false;
-        statsBadge.className = "badge badge-info mono";
-        const refTxt = st.reference_mode === "preset_curve" ? "对标预设" : "对标目标";
-        statsBadge.textContent = `${refTxt} · RMSE ${fmtNum(st.rmse_kw, 2)} · MAE ${fmtNum(st.mae_kw, 2)} · Max ${fmtNum(st.max_error_kw, 2)} kW`;
+        const passPct = st.pass_rate_pct !== null && st.pass_rate_pct !== undefined ? Number(st.pass_rate_pct) : null;
+        statsBadge.className = `badge ${passPct !== null && passPct < 80 ? "badge-warn" : "badge-info"} mono`;
+        const refTxt = st.reference_mode === "preset_curve" ? t("devcfg.curveEditor") : t("lbl.target");
+        const passTxt = passPct !== null ? `${t("curves.passRate")} ${fmtNum(passPct, 1)}% · ` : "";
+        statsBadge.textContent = `${refTxt} · ${passTxt}RMSE ${fmtNum(st.rmse_kw, 2)} · MAE ${fmtNum(st.mae_kw, 2)} · Max ${fmtNum(st.max_error_kw, 2)} kW`;
+        statsBadge.title = st.tolerance_kw ? `±${fmtNum(st.tolerance_kw, 2)} kW · Bias ${fmtSigned(st.bias_kw, 2, "kW")}` : "";
       } else {
         statsBadge.hidden = true;
       }
@@ -646,14 +699,17 @@ function renderCurvesPage() {
     };
 
     const series = [
-      { label: "实测出力", values: pts.map((p) => p.current_kw), unit: "kW" },
-      { label: "AGC 目标", values: pts.map((p) => p.target_kw), unit: "kW", dashed: true }
+      { label: t("lbl.current"), values: pts.map((p) => p.current_kw), unit: "kW" },
+      { label: t("lbl.target"), values: pts.map((p) => p.target_kw), unit: "kW", dashed: true }
     ];
     if (td && td.has_curve) {
-      series.push({ label: "96点预设曲线", values: pts.map((p) => p.preset_kw), unit: "kW", dashed: true });
+      series.push({ label: t("devcfg.curveEditor"), values: pts.map((p) => p.preset_kw), unit: "kW", dashed: true });
     }
+    const devLabels = typeof formatTrendAxisLabels === "function"
+      ? formatTrendAxisLabels(pts, AGCState.curveWindow)
+      : pts.map((p) => p.time_label || (p.recorded_at || "").slice(11, 19));
     drawLineChart(document.getElementById("curveQueryCanvas"), {
-      labels: pts.map((p) => p.time_label || (p.recorded_at || "").slice(11, 19)),
+      labels: devLabels,
       series,
       leftUnit: "kW",
       emptyText: t("empty.noTrend"),
@@ -758,8 +814,11 @@ function renderCurvesPage() {
         }
       };
 
+  const sysLabels = typeof formatTrendAxisLabels === "function"
+    ? formatTrendAxisLabels(pts, AGCState.curveWindow)
+    : pts.map((p) => p.time_label || (p.recorded_at || "").slice(11, 19));
   drawLineChart(document.getElementById("curveQueryCanvas"), {
-    labels: pts.map((p) => p.time_label || (p.recorded_at || "").slice(11, 19)),
+    labels: sysLabels,
     series: [{ label: meta.label, values, unit: meta.unit }],
     leftUnit: meta.unit,
     emptyText: sysEmptyText,
@@ -816,7 +875,7 @@ async function refreshRuntimeSettingsPage() {
   bind("curMaxCycles", "inpMaxCycles", b.max_strategy_cycles ?? 50000);
   bind("curAckFailThr", "inpAckFailThr", b.ack_fail_alarm_threshold ?? 5);
   const autoOpen = Boolean(b.ack_fail_auto_open_loop);
-  bind("curAckAutoOpen", "inpAckAutoOpen", autoOpen ? "1" : "0", autoOpen ? "启用" : "关闭");
+  bind("curAckAutoOpen", "inpAckAutoOpen", autoOpen ? "1" : "0", autoOpen ? "ON" : "OFF");
   bind("curWebRefresh", "inpWebRefresh", w.frontend_refresh_seconds);
   bind("curLogPageSize", "inpLogPageSize", w.runtime_log_page_size);
   bind("curDiagElectric", "inpDiagElectric", w.diagram_flow_electric_threshold_kw);
@@ -827,6 +886,7 @@ async function refreshRuntimeSettingsPage() {
 
 // ==================== 9. 运行日志 ====================
 async function refreshRuntimeLogsPage() {
+  const seq = ++_runtimeLogReqSeq;
   const kw = document.getElementById("runtimeLogKeyword")?.value || "";
   const logType = document.getElementById("runtimeLogType")?.value || "all";
   const onlyAlert = document.getElementById("runtimeLogAlertOnly")?.checked ? "1" : "0";
@@ -839,6 +899,7 @@ async function refreshRuntimeLogsPage() {
     keyword: kw
   });
   const data = await apiGet(`/api/runtime-logs?${qs.toString()}`);
+  if (seq !== _runtimeLogReqSeq) return;
   document.getElementById("runtimeLogTotal").textContent = `${data.total}`;
 
   const typeSel = document.getElementById("runtimeLogType");
@@ -923,19 +984,30 @@ function bindMonitorPageEvents() {
 
   document.getElementById("exportMeasCsvBtn")?.addEventListener("click", () => {
     const scada = (AGCState.snapshot?.measurements?.scada) || [];
+    const src = measFilteredCache.length ? measFilteredCache : scada;
     downloadCsv(
       "qinling_measurements.csv",
       ["dev_type", "dev_name", "meas_type", "value", "unit", "valid", "rtu_id", "pnt_no", "timestamp"],
-      scada.map((m) => [m.dev_type, m.dev_name, m.meas_type, m.value, m.unit, m.valid, m.rtu_id, m.pnt_no, m.timestamp])
+      src.map((m) => [m.dev_type, m.dev_name, m.meas_type, m.value, m.unit, m.valid, m.rtu_id, m.pnt_no, m.timestamp])
     );
   });
 
-  document.getElementById("runtimeLogExportCsvBtn")?.addEventListener("click", () => {
-    downloadCsv(
-      "agc_runtime_logs.csv",
-      ["logged_at", "level", "log_type", "target", "result", "summary"],
-      runtimeLatestLogsCache.map((it) => [it.logged_at, it.level, it.log_type, it.target, it.result, it.summary])
-    );
+  document.getElementById("runtimeLogExportCsvBtn")?.addEventListener("click", async () => {
+    try {
+      const kw = document.getElementById("runtimeLogKeyword")?.value || "";
+      const logType = document.getElementById("runtimeLogType")?.value || "all";
+      const onlyAlert = document.getElementById("runtimeLogAlertOnly")?.checked ? "1" : "0";
+      const qs = new URLSearchParams({ page: "1", page_size: "2000", log_type: logType, only_alert: onlyAlert, keyword: kw });
+      const data = await apiGet(`/api/runtime-logs?${qs.toString()}`);
+      const rows = (data && data.items) || runtimeLatestLogsCache;
+      downloadCsv(
+        "agc_runtime_logs.csv",
+        ["logged_at", "level", "log_type", "target", "result", "summary"],
+        rows.map((it) => [it.logged_at, it.level, it.log_type, it.target, it.result, it.summary])
+      );
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
   });
 
   // 控制指令事件
@@ -1108,20 +1180,24 @@ function bindMonitorPageEvents() {
   });
 
   document.getElementById("saveBackendParamsBtn")?.addEventListener("click", async () => {
-    await apiPost("/api/runtime-settings", {
-      backend: {
-        backend_refresh_seconds: Number(document.getElementById("inpBackendRefresh").value),
-        frame_age_limit_seconds: Number(document.getElementById("inpFrameAgeLimit").value),
-        scada_command_timeout_seconds: Number(document.getElementById("inpCmdTimeout").value),
-        trend_retention_points: Number(document.getElementById("inpTrendRetention").value),
-        retention_days: Number(document.getElementById("inpRetentionDays").value),
-        max_strategy_cycles: Number(document.getElementById("inpMaxCycles").value),
-        ack_fail_alarm_threshold: Number(document.getElementById("inpAckFailThr").value),
-        ack_fail_auto_open_loop: document.getElementById("inpAckAutoOpen").value === "1"
-      }
-    });
-    await refreshRuntimeSettingsPage();
-    showToast("后台运行与留存保护参数已保存", "ok");
+    try {
+      await apiPost("/api/runtime-settings", {
+        backend: {
+          backend_refresh_seconds: Number(document.getElementById("inpBackendRefresh").value),
+          frame_age_limit_seconds: Number(document.getElementById("inpFrameAgeLimit").value),
+          scada_command_timeout_seconds: Number(document.getElementById("inpCmdTimeout").value),
+          trend_retention_points: Number(document.getElementById("inpTrendRetention").value),
+          retention_days: Number(document.getElementById("inpRetentionDays").value),
+          max_strategy_cycles: Number(document.getElementById("inpMaxCycles").value),
+          ack_fail_alarm_threshold: Number(document.getElementById("inpAckFailThr").value),
+          ack_fail_auto_open_loop: document.getElementById("inpAckAutoOpen").value === "1"
+        }
+      });
+      await refreshRuntimeSettingsPage();
+      showToast("后台运行与留存保护参数已保存", "ok");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
   });
 
   document.getElementById("resetBackendParamsBtn")?.addEventListener("click", async () => {
@@ -1131,26 +1207,34 @@ function bindMonitorPageEvents() {
       message: "后台采集刷新周期与超时保护阈值将恢复为默认值。"
     });
     if (!ok) return;
-    await apiPost("/api/runtime-settings", { reset_scope: "backend" });
-    await refreshRuntimeSettingsPage();
-    showToast("后台运行参数已恢复默认", "ok");
+    try {
+      await apiPost("/api/runtime-settings", { reset_scope: "backend" });
+      await refreshRuntimeSettingsPage();
+      showToast("后台运行参数已恢复默认", "ok");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
   });
 
   document.getElementById("saveWebParamsBtn")?.addEventListener("click", async () => {
-    const sbSel = document.getElementById("inpSidebarMode");
-    if (sbSel && typeof setSidebarMode === "function") {
-      setSidebarMode(sbSel.value === "embed" ? "embed" : "float", true);
-    }
-    await apiPost("/api/runtime-settings", {
-      web: {
-        frontend_refresh_seconds: Number(document.getElementById("inpWebRefresh").value),
-        runtime_log_page_size: Number(document.getElementById("inpLogPageSize").value),
-        diagram_flow_electric_threshold_kw: Number(document.getElementById("inpDiagElectric").value),
-        diagram_flow_hydrogen_threshold_nm3_h: Number(document.getElementById("inpDiagHydro").value)
+    try {
+      const sbSel = document.getElementById("inpSidebarMode");
+      if (sbSel && typeof setSidebarMode === "function") {
+        setSidebarMode(sbSel.value === "embed" ? "embed" : "float", true);
       }
-    });
-    await refreshRuntimeSettingsPage();
-    showToast("WEB 运行参数已保存", "ok");
+      await apiPost("/api/runtime-settings", {
+        web: {
+          frontend_refresh_seconds: Number(document.getElementById("inpWebRefresh").value),
+          runtime_log_page_size: Number(document.getElementById("inpLogPageSize").value),
+          diagram_flow_electric_threshold_kw: Number(document.getElementById("inpDiagElectric").value),
+          diagram_flow_hydrogen_threshold_nm3_h: Number(document.getElementById("inpDiagHydro").value)
+        }
+      });
+      await refreshRuntimeSettingsPage();
+      showToast("WEB 运行参数已保存", "ok");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
   });
 
   document.getElementById("resetWebParamsBtn")?.addEventListener("click", async () => {
@@ -1160,18 +1244,26 @@ function bindMonitorPageEvents() {
       message: "前端刷新周期、日志分页及左栏模式将恢复为默认值。"
     });
     if (!ok) return;
-    if (typeof setSidebarMode === "function") {
-      setSidebarMode("float", true);
+    try {
+      if (typeof setSidebarMode === "function") {
+        setSidebarMode("float", true);
+      }
+      await apiPost("/api/runtime-settings", { reset_scope: "web" });
+      await refreshRuntimeSettingsPage();
+      showToast("WEB 运行参数已恢复默认", "ok");
+    } catch (err) {
+      showToast(err.message, "danger");
     }
-    await apiPost("/api/runtime-settings", { reset_scope: "web" });
-    await refreshRuntimeSettingsPage();
-    showToast("WEB 运行参数已恢复默认", "ok");
   });
 
-  // 运行日志事件
+  // 运行日志事件（关键词输入防抖）
   document.getElementById("runtimeLogKeyword")?.addEventListener("input", () => {
     AGCState.runtimeLogPage = 1;
-    refreshRuntimeLogsPage();
+    if (_runtimeLogDebounceTimer) clearTimeout(_runtimeLogDebounceTimer);
+    _runtimeLogDebounceTimer = setTimeout(() => {
+      _runtimeLogDebounceTimer = null;
+      refreshRuntimeLogsPage();
+    }, 220);
   });
   document.getElementById("runtimeLogType")?.addEventListener("change", () => {
     AGCState.runtimeLogPage = 1;
@@ -1189,9 +1281,13 @@ function bindMonitorPageEvents() {
       confirmText: "确认清空"
     });
     if (!ok) return;
-    await apiPost("/api/runtime-logs/clear");
-    AGCState.runtimeLogPage = 1;
-    await refreshRuntimeLogsPage();
-    showToast("系统运行日志已清空", "ok");
+    try {
+      await apiPost("/api/runtime-logs/clear");
+      AGCState.runtimeLogPage = 1;
+      await refreshRuntimeLogsPage();
+      showToast("系统运行日志已清空", "ok");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
   });
 }

@@ -146,9 +146,10 @@
   --danger: #BE123C;
   --danger-soft: rgba(190, 18, 60, 0.12);
   --border-color: rgba(120, 110, 100, 0.16);
-  --radius-card: 14px;
-  --radius-btn: 999px;
+  --radius-card: 12px;
+  --radius-btn: 8px;
   --shadow-card: 0 6px 22px rgba(45, 30, 36, 0.045);
+  --backdrop-blur: none;
   --font-heading: "Georgia", "Noto Serif SC", "Songti SC", "SimSun", serif;
   --canvas-pattern: radial-gradient(ellipse 65% 50% at 85% 15%, rgba(185, 28, 80, 0.06), transparent 70%);
 }
@@ -202,9 +203,10 @@
   --danger: #B91C1C;
   --danger-soft: rgba(185, 28, 28, 0.12);
   --border-color: rgba(140, 125, 100, 0.18);
-  --radius-card: 15px;
-  --radius-btn: 999px;
+  --radius-card: 12px;
+  --radius-btn: 10px;
   --shadow-card: 0 6px 20px rgba(38, 33, 27, 0.045);
+  --backdrop-blur: none;
   --canvas-pattern: radial-gradient(ellipse 65% 50% at 20% 15%, rgba(46, 125, 82, 0.07), transparent 70%);
 }
 
@@ -228,10 +230,10 @@
   --danger: #E11D48;
   --danger-soft: rgba(225, 29, 72, 0.12);
   --border-color: rgba(59, 130, 246, 0.18);
-  --radius-card: 15px;
-  --radius-btn: 999px;
+  --radius-card: 10px;
+  --radius-btn: 7px;
   --shadow-card: 0 6px 24px rgba(29, 78, 216, 0.06);
-  --backdrop-blur: blur(14px);
+  --backdrop-blur: none;
   --canvas-pattern:
     radial-gradient(ellipse 66% 50% at 15% 12%, rgba(59, 130, 246, 0.11), transparent 70%),
     radial-gradient(ellipse 60% 48% at 88% 88%, rgba(14, 165, 233, 0.09), transparent 70%);
@@ -239,7 +241,7 @@
 
 [data-theme="precision-dark"] {
   --bg-canvas: #0A101D;
-  --bg-surface: rgba(17, 25, 42, 0.78);
+  --bg-surface: rgba(17, 25, 42, 0.88);
   --bg-subtle: rgba(148, 180, 225, 0.08);
   --table-stripe: rgba(148, 180, 225, 0.035);
   --table-hover: rgba(56, 189, 248, 0.11);
@@ -256,9 +258,9 @@
   --warn-soft: rgba(251, 191, 36, 0.16);
   --danger: #FB7185;
   --danger-soft: rgba(251, 113, 133, 0.16);
-  --border-color: rgba(148, 195, 255, 0.12);
-  --radius-card: 15px;
-  --radius-btn: 999px;
+  --border-color: rgba(148, 195, 255, 0.13);
+  --radius-card: 10px;
+  --radius-btn: 7px;
   --shadow-card: 0 8px 28px rgba(2, 6, 18, 0.34);
   --backdrop-blur: blur(18px) saturate(135%);
   --canvas-pattern:
@@ -2862,11 +2864,10 @@ html[data-color-scheme="light"] .data-table th {
   flex-shrink: 0;
 }
 
-/* 表格单元格内嵌子控件去独立边框（无缝铺满 + 悬停柔和底色 + 聚焦 inset 高亮 + 非法值红框） */
+/* 表格单元格内嵌子控件去独立边框（无缝铺满 + 无竖向网格线 + 悬停柔和底色 + 聚焦 inset 高亮 + 非法值红框） */
 .data-table td.cell-edit {
   padding: 0;
   position: relative;
-  border-left: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
 }
 
 .data-table td.cell-edit:hover {
@@ -3014,7 +3015,7 @@ tr.is-dirty-row > td:first-child {
 .dc-slot-lbl {
   width: 44px;
   text-align: center !important;
-  border-left: 1px solid var(--border-color);
+  background: color-mix(in srgb, var(--bg-subtle) 65%, transparent);
 }
 
 .curve-grid-table td.is-now-slot {
@@ -4224,7 +4225,7 @@ html[data-wallboard-immersive="true"] .page-main {
 .wb-halo-ring.is-outer {
   stroke-dasharray: 3 6;
   opacity: 0.18;
-  transform-origin: 350px 150px;
+  transform-origin: 480px 235px;
   animation: agcHaloSpin 36s linear infinite;
 }
 
@@ -5014,6 +5015,187 @@ a.pop-menu-item {
   background: var(--bg-subtle);
   border: var(--border);
 }
+
+/* ==================== 10. 控制评价、四方案同断面对比与交互增强 ==================== */
+.topbar-status-strip .status-seg.is-clickable {
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.topbar-status-strip .status-seg.is-clickable:hover {
+  background: var(--accent-soft);
+}
+
+.badge.is-clickable {
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 140ms ease;
+}
+
+.badge.is-clickable:hover {
+  box-shadow: 0 2px 8px var(--accent-soft);
+}
+
+/* 预演与复盘基线差值对比胶囊条 */
+.mode-banner-main {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cmp-delta-strip {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.cmp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.cmp-chip strong {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.cmp-chip.is-pos {
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.cmp-chip.is-pos strong {
+  color: var(--ok);
+}
+
+.cmp-chip.is-neg {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.cmp-chip.is-neg strong {
+  color: var(--warn);
+}
+
+/* 评价与方案对比双栏工作区 */
+.agc-eval-workspace {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(270px, 37%) minmax(0, 1fr);
+  gap: 8px;
+  padding: 6px 8px;
+  overflow: hidden;
+}
+
+@media (max-width: 1200px) {
+  .agc-eval-workspace {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+}
+
+.agc-eval-col {
+  border: var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-subtle) 60%, transparent);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.agc-compare-col {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agc-scen-matrix-box {
+  flex: 0 0 auto;
+  max-height: 54%;
+  border: var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-subtle) 60%, transparent);
+}
+
+.agc-dev-spread-box {
+  flex: 1 1 0;
+  min-height: 0;
+  border: var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-subtle) 45%, transparent);
+}
+
+.agc-dev-spread-box:empty {
+  display: none;
+}
+
+.eval-head-strip {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: color-mix(in srgb, var(--bg-canvas) 92%, var(--accent) 8%);
+  border-bottom: var(--border);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.eval-title-lbl {
+  color: var(--text-primary);
+}
+
+.eval-kv-table th,
+.eval-kv-table td,
+.agc-scen-matrix-box .data-table th,
+.agc-scen-matrix-box .data-table td,
+.agc-dev-spread-box .data-table th,
+.agc-dev-spread-box .data-table td {
+  padding: 4px 8px;
+  height: 26px;
+  font-size: 12px;
+}
+
+/* 接线图设备定位脉冲高亮与浅色主题高对比度保底 */
+.svg-focus-highlight {
+  filter: drop-shadow(0 0 10px var(--accent)) drop-shadow(0 0 4px var(--warn));
+  animation: svgFocusPulse 1.2s ease-in-out 3;
+}
+
+@keyframes svgFocusPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.52; }
+}
+
+html[data-color-scheme="light"] .ef-bus-cap-dc {
+  fill: #0369A1;
+}
+
+html[data-color-scheme="light"] .ef-bus-cap-ac {
+  fill: #0F766E;
+}
+
 
 
 

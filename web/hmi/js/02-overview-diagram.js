@@ -21,6 +21,8 @@ async function refreshOverviewTrendData() {
 }
 
 function renderOverviewMiniTrendChart() {
+  const trendPane = document.getElementById("ovPaneTrend");
+  if (trendPane && trendPane.hidden) return;
   const canvas = document.getElementById("ovMiniTrendCanvas");
   const legEl = document.getElementById("ovMiniTrendLegend");
   if (!canvas) return;
@@ -38,12 +40,12 @@ function renderOverviewMiniTrendChart() {
         <span>${escapeHtml(d.label)}</span>
       </span>`).join("");
   }
-  const trendPane = document.getElementById("ovPaneTrend");
-  if (trendPane && trendPane.hidden) return;
 
   const src = ovMiniTrendCache || AGCState.trendData;
   const pts = (src && src.points) || [];
-  const labels = pts.map((p) => String(p.time_label || p.recorded_at || "").slice(-8));
+  const labels = typeof formatTrendAxisLabels === "function"
+    ? formatTrendAxisLabels(pts, ovMiniTrendWin)
+    : pts.map((p) => String(p.time_label || p.recorded_at || "").slice(-8));
   const series = defs.map((d) => ({
     label: d.label,
     color: d.color,
@@ -146,8 +148,12 @@ function renderOverviewPage() {
   const renTotal = (Number(acWindCur || 0) + Number(dcWindCur || 0) + Number(acPvCur || 0) + Number(dcPvCur || 0));
   const stTotal = Number(acStCur || 0) + Number(dcStCur || 0);
   const dieselVal = Number(dieselCur || 0);
-  const totalSupply = Math.max(0.01, renTotal + Math.max(0, dieselVal) + Math.max(0, stTotal) + Math.max(0, Number(m.fuelCellCurrentKw || 0)));
-  const greenShare = Math.min(100, (renTotal / totalSupply) * 100);
+  const fcOutVal = Math.max(0, Number(m.fuelCellCurrentKw || 0));
+  const totalSupply = Math.max(0.01, renTotal + Math.max(0, dieselVal) + Math.max(0, stTotal) + fcOutVal);
+  const ev = (latest && latest.evaluation) || snap.evaluation || (AGCState.control && AGCState.control.evaluation) || null;
+  const greenShare = ev && ev.ready && ev.renewable
+    ? Number(ev.renewable.cur_green_share_pct ?? Math.min(100, ((renTotal + fcOutVal) / totalSupply) * 100))
+    : Math.min(100, ((renTotal + fcOutVal) / totalSupply) * 100);
 
   document.getElementById("ovTotalLoad").textContent = fmtNum(loadKw, 1);
   document.getElementById("ovTotalRenewable").textContent = fmtNum(renTotal, 1);
@@ -489,65 +495,72 @@ function renderOverviewPage() {
   const scCmdEl = document.getElementById("ovScadaCmd");
   if (scCmdEl) {
     scCmdEl.textContent = sc.available
-      ? `YT:${sc.yt_count} · YK:${sc.yk_count}${pendingAck > 0 ? ` · ⏳${pendingAck}` : ""}`
+      ? `YT:${sc.yt_count} · YK:${sc.yk_count}${pendingAck > 0 ? ` · ◷${pendingAck}` : ""}`
       : "--";
     scCmdEl.title = chName;
   }
 
-  // 决策摘要与变动指令
+  // 决策摘要与变动指令（按可见子标签按需渲染，跳过隐藏面板 DOM 重建）
   document.getElementById("ovDecisionCycle").textContent = `#${latest ? latest.cycle : 0}`;
-  const decWrap = document.getElementById("ovDecisionList");
-  const lines = (latest && latest.decision_detail) || [];
-  if (!lines.length) {
-    decWrap.innerHTML = `<div style="padding:12px;display:flex;justify-content:center;"><span class="empty-inline"><span class="empty-dot"></span><span>${escapeHtml(t("empty.noStrategy"))}</span><button type="button" class="btn btn-xs btn-empty-act" data-ov-dec-calc="1">⚡ ${escapeHtml(t("agc.calcOnce"))}</button></span></div>`;
-    decWrap.querySelector("[data-ov-dec-calc]")?.addEventListener("click", () => {
-      document.getElementById("ovQuickCalcBtn")?.click();
-    });
-  } else {
-    decWrap.innerHTML = lines.map((l) => `<div class="decision-line">${escapeHtml(l)}</div>`).join("");
-  }
-
   const changedRows = ((latest && latest.command_rows) || []).filter((r) => r.changed);
   document.getElementById("ovChangedCount").textContent = String(changedRows.length);
-  const tblWrap = document.getElementById("ovChangedTable");
-  if (!changedRows.length) {
-    if (!latest) {
-      renderEmptyTable(tblWrap, {
-        text: t("empty.noStrategy"),
-        actionLabel: `⚡ ${t("agc.calcOnce")}`,
-        onAction: () => document.getElementById("ovQuickCalcBtn")?.click()
+
+  const sumPane = document.getElementById("ovPaneSummary");
+  const decWrap = document.getElementById("ovDecisionList");
+  if (decWrap && (!sumPane || !sumPane.hidden)) {
+    const lines = (latest && latest.decision_detail) || [];
+    if (!lines.length) {
+      decWrap.innerHTML = `<div style="padding:12px;display:flex;justify-content:center;"><span class="empty-inline"><span class="empty-dot"></span><span>${escapeHtml(t("empty.noStrategy"))}</span><button type="button" class="btn btn-xs btn-empty-act" data-ov-dec-calc="1">⚡ ${escapeHtml(t("agc.calcOnce"))}</button></span></div>`;
+      decWrap.querySelector("[data-ov-dec-calc]")?.addEventListener("click", () => {
+        document.getElementById("ovQuickCalcBtn")?.click();
       });
     } else {
-      renderEmptyTable(tblWrap, { text: t("empty.noChanged") });
+      decWrap.innerHTML = lines.map((l) => `<div class="decision-line">${escapeHtml(l)}</div>`).join("");
     }
-  } else {
-    tblWrap.innerHTML = `
-      <table class="data-table">
-        <thead><tr>
-          <th>分类</th>
-          <th>${t("col.device")}</th>
-          <th class="num">${t("lbl.current")} (kW)</th>
-          <th class="num">${t("lbl.target")} (kW)</th>
-          <th class="num">ΔP (kW)</th>
-          <th>状态</th>
-          <th>策略说明</th>
-        </tr></thead>
-        <tbody>
-          ${changedRows.map((r) => {
-            const st = cmdStatusMeta(r.dispatch_status);
-            return `
-            <tr>
-              <td>${escapeHtml(r.category || "--")}</td>
-              <td><strong>${escapeHtml(r.dev_name)}</strong></td>
-              <td class="num">${fmtNum(r.current_kw, 2)}</td>
-              <td class="num">${fmtNum(r.target_kw, 2)}</td>
-              <td class="num ${Number(r.delta_kw) >= 0 ? "val-pos" : "val-neg"}">${Number(r.delta_kw) >= 0 ? "+" : ""}${fmtNum(r.delta_kw, 2)}</td>
-              <td><span class="badge ${st.cls}" title="${escapeHtml(r.dispatch_message || "")}">${escapeHtml(st.label)}</span></td>
-              <td class="ellipsis" title="${escapeHtml(r.status_label || "")}">${escapeHtml(r.status_label || "--")}</td>
-            </tr>`;
-          }).join("")}
-        </tbody>
-      </table>`;
+  }
+
+  const cmdPane = document.getElementById("ovPaneCommands");
+  const tblWrap = document.getElementById("ovChangedTable");
+  if (tblWrap && (!cmdPane || !cmdPane.hidden)) {
+    if (!changedRows.length) {
+      if (!latest) {
+        renderEmptyTable(tblWrap, {
+          text: t("empty.noStrategy"),
+          actionLabel: `⚡ ${t("agc.calcOnce")}`,
+          onAction: () => document.getElementById("ovQuickCalcBtn")?.click()
+        });
+      } else {
+        renderEmptyTable(tblWrap, { text: t("empty.noChanged") });
+      }
+    } else {
+      tblWrap.innerHTML = `
+        <table class="data-table">
+          <thead><tr>
+            <th>${escapeHtml(t("col.category"))}</th>
+            <th>${escapeHtml(t("col.device"))}</th>
+            <th class="num">${escapeHtml(t("lbl.current"))} (kW)</th>
+            <th class="num">${escapeHtml(t("lbl.target"))} (kW)</th>
+            <th class="num">ΔP (kW)</th>
+            <th>${escapeHtml(t("wb.colAck"))}</th>
+            <th>${escapeHtml(t("agc.strategyTitle"))}</th>
+          </tr></thead>
+          <tbody>
+            ${changedRows.map((r) => {
+              const st = cmdStatusMeta(r.dispatch_status);
+              return `
+              <tr>
+                <td>${escapeHtml(r.category || "--")}</td>
+                <td><strong>${escapeHtml(r.dev_name)}</strong></td>
+                <td class="num">${fmtNum(r.current_kw, 2)}</td>
+                <td class="num">${fmtNum(r.target_kw, 2)}</td>
+                <td class="num ${Number(r.delta_kw) >= 0 ? "val-pos" : "val-neg"}">${Number(r.delta_kw) >= 0 ? "+" : ""}${fmtNum(r.delta_kw, 2)}</td>
+                <td><span class="badge ${st.cls}" title="${escapeHtml(r.dispatch_message || "")}">${escapeHtml(st.label)}</span></td>
+                <td class="ellipsis" title="${escapeHtml(r.status_label || "")}">${escapeHtml(r.status_label || "--")}</td>
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>`;
+    }
   }
 }
 
@@ -971,8 +984,13 @@ function updateDiagramTelemetryOverlay() {
   const stage = document.getElementById("diagramStage");
   if (!overlay || !stage || !AGCState.snapshot) return;
   const show = document.getElementById("diagramShowOverlay")?.checked !== false;
-  overlay.innerHTML = "";
-  if (!show) return;
+  if (!show) {
+    if (overlay.childNodes.length) {
+      overlay.innerHTML = "";
+      overlay._tagMap = null;
+    }
+    return;
+  }
 
   const scada = (AGCState.snapshot.measurements && AGCState.snapshot.measurements.scada) || [];
   const byDev = new Map();
@@ -983,16 +1001,20 @@ function updateDiagramTelemetryOverlay() {
   });
 
   const pal = chartThemePalette();
-  const uses = stage.querySelectorAll("use[name]");
+  const themeSig = `${pal.labelBg}|${pal.crosshair}|${pal.textPrimary}`;
+  if (!overlay._usesList) {
+    overlay._usesList = Array.from(stage.querySelectorAll("use[name]"));
+  }
+  if (!overlay._tagMap) {
+    overlay._tagMap = new Map();
+  }
   const ns = "http://www.w3.org/2000/svg";
+  const activeKeys = new Set();
 
-  uses.forEach((u) => {
+  overlay._usesList.forEach((u, idx) => {
     const name = u.getAttribute("name") || "";
     const rec = byDev.get(name);
     if (!rec) return;
-    const x = Number(u.getAttribute("x") || 0);
-    const y = Number(u.getAttribute("y") || 0);
-    const w = Number(u.getAttribute("width") || 120);
     let text = "";
     if (rec.P_GEN !== undefined) text = `${Number(rec.P_GEN).toFixed(1)}kW`;
     else if (rec.P_LOAD !== undefined) text = `${Number(rec.P_LOAD).toFixed(1)}kW`;
@@ -1004,31 +1026,53 @@ function updateDiagramTelemetryOverlay() {
     }
     if (!text) return;
 
-    const g = document.createElementNS(ns, "g");
-    const rect = document.createElementNS(ns, "rect");
-    const padX = 8;
-    const tw = text.length * 10.5 + padX * 2;
-    const rx = x + w / 2 - tw / 2;
-    const ry = y - 24;
-    rect.setAttribute("x", String(rx));
-    rect.setAttribute("y", String(ry));
-    rect.setAttribute("width", String(tw));
-    rect.setAttribute("height", "22");
-    rect.setAttribute("rx", "5");
-    rect.setAttribute("fill", pal.labelBg);
-    rect.setAttribute("stroke", pal.crosshair);
-    rect.setAttribute("stroke-width", "1.4");
-    g.appendChild(rect);
+    const tagKey = `${idx}:${name}`;
+    activeKeys.add(tagKey);
+    let entry = overlay._tagMap.get(tagKey);
+    if (!entry) {
+      const x = Number(u.getAttribute("x") || 0);
+      const y = Number(u.getAttribute("y") || 0);
+      const w = Number(u.getAttribute("width") || 120);
+      const g = document.createElementNS(ns, "g");
+      const rect = document.createElementNS(ns, "rect");
+      rect.setAttribute("height", "22");
+      rect.setAttribute("rx", "5");
+      rect.setAttribute("stroke-width", "1.4");
+      g.appendChild(rect);
+      const tx = document.createElementNS(ns, "text");
+      tx.setAttribute("text-anchor", "middle");
+      tx.setAttribute("class", "diagram-overlay-tag");
+      g.appendChild(tx);
+      overlay.appendChild(g);
+      entry = { g, rect, tx, cx: x + w / 2, ry: y - 24, text: "", themeSig: "" };
+      overlay._tagMap.set(tagKey, entry);
+    }
 
-    const tx = document.createElementNS(ns, "text");
-    tx.setAttribute("x", String(rx + tw / 2));
-    tx.setAttribute("y", String(ry + 16));
-    tx.setAttribute("text-anchor", "middle");
-    tx.setAttribute("fill", pal.textPrimary);
-    tx.setAttribute("class", "diagram-overlay-tag");
-    tx.textContent = text;
-    g.appendChild(tx);
-    overlay.appendChild(g);
+    if (entry.text !== text) {
+      const padX = 8;
+      const tw = text.length * 10.5 + padX * 2;
+      const rx = entry.cx - tw / 2;
+      entry.rect.setAttribute("x", String(rx));
+      entry.rect.setAttribute("y", String(entry.ry));
+      entry.rect.setAttribute("width", String(tw));
+      entry.tx.setAttribute("x", String(entry.cx));
+      entry.tx.setAttribute("y", String(entry.ry + 16));
+      entry.tx.textContent = text;
+      entry.text = text;
+    }
+    if (entry.themeSig !== themeSig) {
+      entry.rect.setAttribute("fill", pal.labelBg);
+      entry.rect.setAttribute("stroke", pal.crosshair);
+      entry.tx.setAttribute("fill", pal.textPrimary);
+      entry.themeSig = themeSig;
+    }
+  });
+
+  overlay._tagMap.forEach((entry, key) => {
+    if (!activeKeys.has(key)) {
+      entry.g.remove();
+      overlay._tagMap.delete(key);
+    }
   });
 
   if (AGCState.diagramSelectedDev) {
@@ -1138,13 +1182,26 @@ async function focusDeviceOnDiagram(devName) {
 
   svg.querySelectorAll(".svg-focus-highlight").forEach((el) => el.classList.remove("svg-focus-highlight"));
   let targetEl = null;
-  const candidates = svg.querySelectorAll("[data-dev-name], [id], text");
+  const candidates = svg.querySelectorAll("use[name], g[name], [data-dev-name], [id], text");
+  // 第 1 轮：严格全等匹配（优先命中 use[name] 与精确文本，防止 "1" 误匹配 "10"）
   for (const el of candidates) {
+    const nm = el.getAttribute("name") || "";
     const dn = el.getAttribute("data-dev-name") || el.getAttribute("id") || "";
     const txt = el.tagName.toLowerCase() === "text" ? (el.textContent || "").trim() : "";
-    if (dn === devName || txt === devName || (txt && txt.includes(devName))) {
-      targetEl = el.closest("g") || el;
+    if (nm === devName || dn === devName || txt === devName) {
+      targetEl = el.tagName.toLowerCase() === "use" ? el : (el.closest("g[dev-id], g[name]") || el);
       break;
+    }
+  }
+  // 第 2 轮：无精确命中且名称长度 >= 2 时回退包含匹配
+  if (!targetEl && String(devName).length >= 2) {
+    for (const el of candidates) {
+      const nm = el.getAttribute("name") || "";
+      const txt = el.tagName.toLowerCase() === "text" ? (el.textContent || "").trim() : "";
+      if ((nm && nm.includes(devName)) || (txt && txt.includes(devName))) {
+        targetEl = el.tagName.toLowerCase() === "use" ? el : (el.closest("g[dev-id], g[name]") || el);
+        break;
+      }
     }
   }
   if (!targetEl || typeof targetEl.getBBox !== "function") {

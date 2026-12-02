@@ -1053,10 +1053,7 @@ def _apply_device_configs_to_hydrogen_plan(
             current = _number(getattr(cur_meas, "value", None)) if cur_meas is not None else 0.0
             if current is None:
                 current = 0.0
-            rated = max(
-                0.0,
-                _number(param_row.get("p_rated"), _number(param_row.get("p_max"), 0.0) or 0.0) or 0.0,
-            )
+            rated = _resolve_hydrogen_coupling_physical_max_kw(snapshot, coupling_type, param_row)
             curve = cfg.get("curve") if isinstance(cfg.get("curve"), Sequence) else None
             interp = str(cfg.get("curve_interp") or "step").strip().lower()
             raw_c = evaluate_device_curve(curve, minute_of_day, interp)
@@ -1157,6 +1154,58 @@ def _apply_device_configs_to_hydrogen_plan(
         float(_number(r.get("electricPowerKw"), 0.0) or 0.0) for r in kept_cmds
     )
     return has_hydrogen_track
+
+
+def _resolve_hydrogen_coupling_physical_max_kw(
+    snapshot: Mapping[str, Any],
+    coupling_type: str,
+    param_row: Mapping[str, Any],
+) -> float:
+    """解析电氢耦合设备的物理最大安全电功率（兼顾关联电侧容量与氢侧最大流量折算上限）。"""
+    candidates: List[float] = []
+    for fld in ("p_rated", "p_max", "rated_capacity"):
+        val = _number(param_row.get(fld))
+        if val is not None and val > EPSILON:
+            candidates.append(float(val))
+
+    if coupling_type == "AcE2Hydro":
+        ac_idx = _number(param_row.get("idx_ac_load_t1"))
+        if ac_idx is not None:
+            for r in _parameter_rows(snapshot, "ACLoad"):
+                if _number(r.get("idx")) == ac_idx:
+                    for fld in ("rated_capacity", "p_max", "p_load"):
+                        v = _number(r.get(fld))
+                        if v is not None and v > EPSILON:
+                            candidates.append(float(v))
+                            break
+        h2_idx = _number(param_row.get("idx_h2_unit_t2"))
+        coeff = _number(param_row.get("e2h_coeff"))
+        if h2_idx is not None and coeff is not None and coeff > EPSILON:
+            for r in _parameter_rows(snapshot, "HydroSource"):
+                if _number(r.get("idx")) == h2_idx:
+                    f_max = _number(r.get("flow_max"))
+                    if f_max is not None and f_max > EPSILON:
+                        candidates.append(float(f_max) / float(coeff))
+    elif coupling_type == "Hydro2DcE":
+        dc_idx = _number(param_row.get("idx_dc_unit_t1"))
+        if dc_idx is not None:
+            for r in _parameter_rows(snapshot, "DCGenerator"):
+                if _number(r.get("idx")) == dc_idx:
+                    for fld in ("rated_capacity", "p_max"):
+                        v = _number(r.get(fld))
+                        if v is not None and v > EPSILON:
+                            candidates.append(float(v))
+                            break
+        h2_idx = _number(param_row.get("idx_h2_load_t2"))
+        coeff = _number(param_row.get("h2e_coeff"))
+        if h2_idx is not None and coeff is not None and coeff > EPSILON:
+            for r in _parameter_rows(snapshot, "HydroLoad"):
+                if _number(r.get("idx")) == h2_idx:
+                    f_max = _number(r.get("flow_max"))
+                    if f_max is not None and f_max > EPSILON:
+                        candidates.append(float(f_max) * float(coeff))
+
+    return min(candidates) if candidates else 0.0
 
 
 def _finalize_device_configs_on_command_rows(
@@ -1305,10 +1354,7 @@ def _finalize_device_configs_on_command_rows(
             current = _number(getattr(cur_meas, "value", None)) if cur_meas is not None else 0.0
             if current is None:
                 current = 0.0
-            rated = max(
-                0.0,
-                _number(param_row.get("p_rated"), _number(param_row.get("p_max"), 0.0) or 0.0) or 0.0,
-            )
+            rated = _resolve_hydrogen_coupling_physical_max_kw(snapshot, coupling_type, param_row)
             curve = cfg.get("curve") if isinstance(cfg.get("curve"), Sequence) else None
             interp = str(cfg.get("curve_interp") or "step").strip().lower()
             raw_c = evaluate_device_curve(curve, minute_of_day, interp)
@@ -3373,6 +3419,11 @@ def calculate_renewable_control_plan(
 
     opt_renewable_rows = [_sync_opt_row_commandable(r) for r in renewable_rows]
     opt_storage_rows = [_sync_opt_row_commandable(r) for r in storage_rows]
+    warm_start_store = (
+        runtime_memory.setdefault("slsqp_warm_start", {})
+        if isinstance(runtime_memory, MutableMapping)
+        else None
+    )
     optimization_started = time.perf_counter()
     strategy_preparation_seconds = optimization_started - topology_finished
     optimization_result = optimize_topology_islands(
@@ -3419,6 +3470,7 @@ def calculate_renewable_control_plan(
         optimization_ftol=settings.optimization_ftol,
         optimization_max_iterations=settings.optimization_max_iterations,
         blocked_component_ids=blocked_optimization_component_ids,
+        warm_start_store=warm_start_store,
     )
     optimization_finished = time.perf_counter()
     optimization_total_seconds = optimization_finished - optimization_started
@@ -3872,6 +3924,7 @@ def calculate_renewable_control_plan(
             optimization_max_iterations=settings.optimization_max_iterations,
             blocked_component_ids=blocked_optimization_component_ids,
             external_injection_delta_by_component=hydrogen_external_injection,
+            warm_start_store=warm_start_store,
         )
         # 仅在氢能所在岛求解成功且未引入恶化平衡残差时采纳单拍回代结果
         h_comp_set = {comp_id for comp_id, _side in hydrogen_external_injection}
@@ -4033,6 +4086,7 @@ def calculate_renewable_control_plan(
                         optimization_max_iterations=settings.optimization_max_iterations,
                         blocked_component_ids=blocked_optimization_component_ids,
                         external_injection_delta_by_component=hard_safety_injection,
+                        warm_start_store=warm_start_store,
                     )
                     if safety_reopt.all_success:
                         optimization_result = safety_reopt
@@ -4163,6 +4217,7 @@ def calculate_renewable_control_plan(
                 optimization_max_iterations=settings.optimization_max_iterations,
                 blocked_component_ids=blocked_optimization_component_ids,
                 external_injection_delta_by_component=rebal_ext,
+                warm_start_store=warm_start_store,
             )
             orig_max_delta = max(
                 (isl.max_balance_delta_kw for isl in optimization_result.islands),

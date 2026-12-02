@@ -90,14 +90,25 @@ const PARAM_FIELDS = [
 ];
 
 let agcPresetsCache = null;
+let agcDefaultDeratingCache = null;
 let agcReplayStrategy = null;
 let agcReplayIslandDiag = null;
+let agcReplayComparison = null;
 let agcPreviewStrategy = null;
 let agcPreviewIslandDiag = null;
+let agcPreviewComparison = null;
+let agcPendingPreviewParams = null;
+let agcPendingPreviewPreset = null;
+let agcScenarioCompareData = null;
 let agcStrategySortField = "";
 let agcStrategySortAsc = false;
 let agcLastTargetMap = new Map();
 let agcLatestLogsCache = [];
+let _agcCycleReqSeq = 0;
+let _agcTrendReqSeq = 0;
+let _agcLogReqSeq = 0;
+let _agcCompareReqSeq = 0;
+let _agcLogDebounceTimer = null;
 
 function activeAgcStrategy() {
   return agcPreviewStrategy || agcReplayStrategy || (AGCState.control && AGCState.control.latest) || null;
@@ -107,52 +118,99 @@ function activeAgcIslandDiag() {
   return agcPreviewIslandDiag || agcReplayIslandDiag || (AGCState.control && AGCState.control.island_diagnostics) || null;
 }
 
+function activeAgcEvaluation() {
+  const strat = activeAgcStrategy();
+  if (strat && strat.evaluation) return strat.evaluation;
+  return (AGCState.control && AGCState.control.evaluation) || (AGCState.snapshot && AGCState.snapshot.evaluation) || null;
+}
+
+function activeAgcComparison() {
+  if (agcPreviewStrategy) return agcPreviewComparison;
+  if (agcReplayStrategy) return agcReplayComparison;
+  return null;
+}
+
+function curtailReasonText(code) {
+  const map = {
+    none: t("agc.curtailNone"),
+    soc_charge_derating: t("agc.curtailSocDerate"),
+    diesel_min_guard: t("agc.curtailDgGuard"),
+    high_soc_limit: t("agc.curtailHighSoc"),
+    ramp_or_converter_limit: t("agc.curtailRamp")
+  };
+  return map[code] || t("agc.curtailRamp");
+}
+
 async function runAgcSandboxPreview(overrideSettings = null, preset = null) {
   try {
     const body = {};
-    if (overrideSettings) body.settings = overrideSettings;
-    if (preset) body.preset = preset;
+    if (overrideSettings) {
+      body.settings = overrideSettings;
+      agcPendingPreviewParams = overrideSettings;
+    }
+    if (preset) {
+      body.preset = preset;
+      agcPendingPreviewPreset = preset;
+    }
     const res = await apiPost("/api/agc/preview", body);
+    if (!overrideSettings && res.applied_settings) {
+      agcPendingPreviewParams = res.applied_settings;
+      agcPendingPreviewPreset = res.applied_preset || "custom";
+    }
     agcReplayStrategy = null;
     agcReplayIslandDiag = null;
+    agcReplayComparison = null;
     agcPreviewStrategy = res.preview || null;
     agcPreviewIslandDiag = res.island_diagnostics || null;
+    agcPreviewComparison = res.comparison || null;
     renderAgcControlPage(true);
-    showToast(`沙盒预演完成（变动 ${res.preview?.changed_count || 0} 台，零写库零下发）`, "info");
+    if (AGCState.detailTab === "eval") {
+      refreshAgcScenarioCompare(agcPendingPreviewParams);
+    }
+    showToast(`✦ ${t("agc.preview")} · ${res.preview?.changed_count || 0}`, "info");
   } catch (err) {
     showToast(err.message, "danger");
   }
 }
 
 async function loadAgcStrategyCycle(cycleNo) {
+  const seq = ++_agcCycleReqSeq;
   try {
     const res = await apiGet(`/api/agc/strategy?cycle=${encodeURIComponent(String(cycleNo))}`);
+    if (seq !== _agcCycleReqSeq) return;
     if (!res || !res.strategy) {
-      showToast(`未找到周期 #${cycleNo} 的策略快照`, "warn");
+      showToast(`#${cycleNo} ${t("empty.noMatch")}`, "warn");
       return;
     }
     agcPreviewStrategy = null;
     agcPreviewIslandDiag = null;
+    agcPreviewComparison = null;
     const latestNo = Number(res.strategy.latest_cycle || (AGCState.control && AGCState.control.cycle) || 0);
     if (latestNo > 0 && Number(res.strategy.cycle) >= latestNo) {
       agcReplayStrategy = null;
       agcReplayIslandDiag = null;
+      agcReplayComparison = null;
       if (AGCState.control) AGCState.control.latest = res.strategy;
     } else {
       agcReplayStrategy = res.strategy;
       agcReplayIslandDiag = res.island_diagnostics || null;
+      agcReplayComparison = res.comparison || null;
     }
     renderAgcControlPage(true);
   } catch (err) {
-    showToast(err.message, "danger");
+    if (seq === _agcCycleReqSeq) showToast(err.message, "danger");
   }
 }
 
 function exitAgcStrategyReplay() {
   agcReplayStrategy = null;
   agcReplayIslandDiag = null;
+  agcReplayComparison = null;
   agcPreviewStrategy = null;
   agcPreviewIslandDiag = null;
+  agcPreviewComparison = null;
+  agcPendingPreviewParams = null;
+  agcPendingPreviewPreset = null;
   renderAgcControlPage(true);
 }
 
@@ -188,6 +246,31 @@ function renderAgcIslandBadge() {
   badge.title = detailLines.join("\n");
 }
 
+function renderAgcEvalGradeBadge() {
+  const badge = document.getElementById("agcEvalGradeBadge");
+  const utilEl = document.getElementById("agcQuickUtil");
+  const fuelEl = document.getElementById("agcQuickFuelSave");
+  const ev = activeAgcEvaluation();
+  if (!ev || !ev.ready) {
+    if (badge) {
+      badge.className = "badge badge-neutral mono is-clickable";
+      badge.textContent = "--";
+      badge.title = "";
+    }
+    if (utilEl) utilEl.textContent = "--";
+    if (fuelEl) fuelEl.textContent = "--";
+    return;
+  }
+  if (badge) {
+    const clsMap = { ok: "badge-ok", warn: "badge-warn", danger: "badge-danger" };
+    badge.className = `badge ${clsMap[ev.status] || "badge-info"} mono is-clickable`;
+    badge.textContent = `${ev.grade} · ${fmtNum(ev.score, 1)}`;
+    badge.title = `${t("agc.evalTitle")}: ${ev.grade} (${fmtNum(ev.score, 1)}/100) · ${t("agc.tabEval")}`;
+  }
+  if (utilEl) utilEl.textContent = fmtNum(ev.renewable?.tgt_utilization_pct, 1);
+  if (fuelEl) fuelEl.textContent = fmtNum(ev.diesel_carbon?.fuel_saved_lph, 1);
+}
+
 function renderAgcCycleReplayNav() {
   const strat = activeAgcStrategy();
   const prevBtn = document.getElementById("agcCyclePrevBtn");
@@ -196,8 +279,12 @@ function renderAgcCycleReplayNav() {
   const latestBtn = document.getElementById("agcCycleLatestBtn");
   const banner = document.getElementById("agcModeBanner");
   const bannerTxt = document.getElementById("agcModeBannerText");
+  const stripEl = document.getElementById("agcCompareDeltaStrip");
+  const applyBtn = document.getElementById("agcApplyPreviewBtn");
+  const tweakBtn = document.getElementById("agcTweakPreviewBtn");
   const isPreview = Boolean(agcPreviewStrategy);
   const isReplay = Boolean(agcReplayStrategy);
+  const comp = activeAgcComparison();
 
   if (!strat) {
     if (tagEl) { tagEl.textContent = "#0"; tagEl.style.color = ""; }
@@ -208,24 +295,48 @@ function renderAgcCycleReplayNav() {
     return;
   }
   if (tagEl) {
-    tagEl.textContent = isPreview ? "✦预演" : (isReplay ? `↺#${strat.cycle}` : `#${strat.cycle}`);
+    tagEl.textContent = isPreview ? `✦${t("st.preview")}` : (isReplay ? `↺#${strat.cycle}` : `#${strat.cycle}`);
     tagEl.style.color = isPreview || isReplay ? "var(--warn)" : "var(--accent)";
     tagEl.title = (strat.recorded_at || "").replace("T", " ");
   }
   if (prevBtn) prevBtn.disabled = !strat.prev_cycle;
   if (nextBtn) nextBtn.disabled = !strat.next_cycle;
   if (latestBtn) latestBtn.hidden = !(isReplay || isPreview);
+  if (applyBtn) applyBtn.hidden = !isPreview;
+  if (tweakBtn) tweakBtn.hidden = !isPreview;
+
   if (banner && bannerTxt) {
-    if (isPreview) {
+    if (isPreview || isReplay) {
       banner.hidden = false;
-      banner.className = "mode-banner is-preview";
-      bannerTxt.textContent = `沙盒预演视图 · 变动 ${strat.changed_count || 0} 台（零写库 / 零四遥下发）`;
-    } else if (isReplay) {
-      banner.hidden = false;
-      banner.className = "mode-banner";
-      bannerTxt.textContent = `历史复盘模式 · 周期 #${strat.cycle}（${(strat.recorded_at || "").replace("T", " ")}）`;
+      banner.className = isPreview ? "mode-banner is-preview" : "mode-banner";
+      bannerTxt.textContent = isPreview
+        ? `✦ ${t("agc.preview")} (${strat.changed_count || 0})`
+        : `↺ #${strat.cycle} (${(strat.recorded_at || "").replace("T", " ").slice(11, 19)})`;
+      if (stripEl) {
+        if (comp && comp.deltas) {
+          const d = comp.deltas;
+          const chip = (lbl, valTxt, good) => {
+            const cls = good === null ? "" : (good ? "is-pos" : "is-neg");
+            return `<span class="cmp-chip ${cls}">${escapeHtml(lbl)} <strong>${escapeHtml(valTxt)}</strong></span>`;
+          };
+          const uGood = Math.abs(d.utilization_pct) < 0.05 ? null : d.utilization_pct > 0;
+          const cGood = Math.abs(d.curtail_kw) < 0.05 ? null : d.curtail_kw < 0;
+          const dgGood = Math.abs(d.diesel_target_kw) < 0.05 ? null : d.diesel_target_kw < 0;
+          const sGood = Math.abs(d.score) < 0.05 ? null : d.score > 0;
+          stripEl.innerHTML = [
+            `vs #${comp.baseline_cycle || 0}:`,
+            chip(t("agc.evalScore"), fmtSigned(d.score, 1), sGood),
+            chip(t("agc.evalUtil"), fmtSigned(d.utilization_pct, 1, "%"), uGood),
+            chip(t("overview.curtail"), fmtSigned(d.curtail_kw, 1, "kW"), cGood),
+            chip(t("cat.diesel"), fmtSigned(d.diesel_target_kw, 1, "kW"), dgGood)
+          ].join(" ");
+        } else {
+          stripEl.innerHTML = "";
+        }
+      }
     } else {
       banner.hidden = true;
+      if (stripEl) stripEl.innerHTML = "";
     }
   }
 }
@@ -237,17 +348,20 @@ async function refreshAgcControlData() {
 }
 
 async function refreshAgcTrendData() {
+  const seq = ++_agcTrendReqSeq;
   const qs = new URLSearchParams({
     window: String(AGCState.trendWindow),
     limit: "600"
   });
   if (AGCState.trendEndMs) qs.set("end_epoch_ms", String(AGCState.trendEndMs));
   const data = await apiGet(`/api/agc/trend?${qs.toString()}`);
+  if (seq !== _agcTrendReqSeq) return;
   AGCState.trendData = data;
   renderAgcTrendChart();
 }
 
 async function refreshAgcControlLogs() {
+  const seq = ++_agcLogReqSeq;
   const kw = document.getElementById("agcLogKeyword")?.value || "";
   const level = document.getElementById("agcLogLevel")?.value || "all";
   const pageSize = AGCState.runtimeSettings?.web?.runtime_log_page_size || 20;
@@ -258,8 +372,22 @@ async function refreshAgcControlLogs() {
     keyword: kw
   });
   const data = await apiGet(`/api/agc/logs?${qs.toString()}`);
+  if (seq !== _agcLogReqSeq) return;
   agcLatestLogsCache = data.items || [];
   renderAgcControlLogTable(data);
+}
+
+async function refreshAgcScenarioCompare(customSettings = null) {
+  const seq = ++_agcCompareReqSeq;
+  try {
+    const body = customSettings ? { settings: customSettings } : (agcPendingPreviewParams ? { settings: agcPendingPreviewParams } : {});
+    const data = await apiPost("/api/agc/compare", body);
+    if (seq !== _agcCompareReqSeq) return;
+    agcScenarioCompareData = data;
+    renderAgcEvalAndComparePane();
+  } catch (err) {
+    if (seq === _agcCompareReqSeq) showToast(err.message, "danger");
+  }
 }
 
 function renderAgcControlPage(forceTableRebuild = false) {
@@ -274,7 +402,7 @@ function renderAgcControlPage(forceTableRebuild = false) {
   if (ackBadge) {
     const pendingCnt = Number(c.pending_ack_count || 0);
     ackBadge.hidden = pendingCnt <= 0;
-    ackBadge.textContent = `⏳ ${pendingCnt}`;
+    ackBadge.textContent = `◷ ${pendingCnt}`;
   }
 
   const toggleBtn = document.getElementById("agcAutoToggleBtn");
@@ -307,50 +435,68 @@ function renderAgcControlPage(forceTableRebuild = false) {
   const activeStrat = activeAgcStrategy();
   document.getElementById("agcStatusLine").textContent = (activeStrat && (agcPreviewStrategy || agcReplayStrategy) ? activeStrat.summary_text : c.status_text) || "--";
 
+  renderAgcEvalGradeBadge();
   renderAgcIslandBadge();
   renderAgcCycleReplayNav();
   renderAgcMetricsTable();
   renderAgcStrategyTable(forceTableRebuild);
+  if (AGCState.detailTab === "eval") {
+    renderAgcEvalAndComparePane();
+  }
 }
 
 function getMetricRowsForScope(tab, m) {
+  const mk = (label, curVal, tgtVal, { curKey = "", tgtKey = "", isPct = false } = {}) => {
+    const hasCur = curVal !== null && curVal !== undefined && !Number.isNaN(Number(curVal));
+    const hasTgt = tgtVal !== null && tgtVal !== undefined && !Number.isNaN(Number(tgtVal));
+    const deltaNum = (!isPct && hasCur && hasTgt) ? (Number(tgtVal) - Number(curVal)) : null;
+    return {
+      label,
+      cur: isPct ? fmtRatioPct(curVal) : fmtNum(curVal, 2),
+      tgt: hasTgt ? (isPct ? fmtRatioPct(tgtVal) : fmtNum(tgtVal, 2)) : "--",
+      deltaNum,
+      curKey,
+      tgtKey
+    };
+  };
+
   if (tab === "ac") {
     return [
-      { label: "新能源 (kW)", cur: fmtNum(m.acRenewableCurrentKw, 2), tgt: fmtNum(m.acRenewableTargetKw, 2), curKey: "ac_renewable_current_kw", tgtKey: "ac_renewable_target_kw" },
-      { label: "新能源最大可发 (kW)", cur: fmtNum(m.acRenewableMaxAvailableKw, 2), tgt: "--" },
-      { label: "风电 (kW)", cur: fmtNum(m.acWindCurrentKw, 2), tgt: fmtNum(m.acWindTargetKw, 2) },
-      { label: "光伏 (kW)", cur: fmtNum(m.acPvCurrentKw, 2), tgt: fmtNum(m.acPvTargetKw, 2) },
-      { label: "储能 (kW)", cur: fmtNum(m.acStorageCurrentKw, 2), tgt: fmtNum(m.acStorageTargetKw, 2), curKey: "ac_storage_current_kw", tgtKey: "ac_storage_target_kw" },
-      { label: "储能 SOC (%)", cur: fmtPct(m.acStorageSoc), tgt: "--", curKey: "ac_storage_soc" },
-      { label: "跟网储能 (kW)", cur: fmtNum(m.acGridFollowingStorageCurrentKw, 2), tgt: fmtNum(m.acGridFollowingStorageTargetKw, 2) },
-      { label: "构网储能 (kW)", cur: fmtNum(m.acGridFormingStorageCurrentKw, 2), tgt: fmtNum(m.acGridFormingStorageTargetKw, 2) },
-      { label: "柴发 (kW)", cur: fmtNum(m.acDieselCurrentKw ?? m.dieselCurrentKw, 2), tgt: fmtNum(m.acDieselTargetKw ?? m.dieselTargetKw, 2), curKey: "diesel_current_kw", tgtKey: "diesel_target_kw" },
-      { label: "柴发下限 (kW)", cur: fmtNum(m.acDieselMinKw ?? m.dieselMinKw, 2), tgt: "--", curKey: "diesel_min_kw" },
-      { label: "负荷 (kW)", cur: fmtNum(m.acLoadKw, 2), tgt: "--", curKey: "ac_load_kw" }
+      mk(`${t("overview.renewable")} (kW)`, m.acRenewableCurrentKw, m.acRenewableTargetKw, { curKey: "ac_renewable_current_kw", tgtKey: "ac_renewable_target_kw" }),
+      mk(`${t("lbl.maxAvail")} (kW)`, m.acRenewableMaxAvailableKw, null),
+      mk(`${t("devcfg.grpWind")} (kW)`, m.acWindCurrentKw, m.acWindTargetKw),
+      mk(`${t("devcfg.grpPv")} (kW)`, m.acPvCurrentKw, m.acPvTargetKw),
+      mk(`${t("overview.storage")} (kW)`, m.acStorageCurrentKw, m.acStorageTargetKw, { curKey: "ac_storage_current_kw", tgtKey: "ac_storage_target_kw" }),
+      mk("SOC (%)", m.acStorageSoc, null, { curKey: "ac_storage_soc", isPct: true }),
+      mk(`${t("cat.acGridStorage")} (kW)`, m.acGridFollowingStorageCurrentKw, m.acGridFollowingStorageTargetKw),
+      mk(`${t("cat.acBalStorage")} (kW)`, m.acGridFormingStorageCurrentKw, m.acGridFormingStorageTargetKw),
+      mk(`${t("cat.diesel")} (kW)`, m.acDieselCurrentKw ?? m.dieselCurrentKw, m.acDieselTargetKw ?? m.dieselTargetKw, { curKey: "diesel_current_kw", tgtKey: "diesel_target_kw" }),
+      mk(`${t("cat.diesel")} Min (kW)`, m.acDieselMinKw ?? m.dieselMinKw, null, { curKey: "diesel_min_kw" }),
+      mk(`${t("overview.load")} (kW)`, m.acLoadKw, null, { curKey: "ac_load_kw" })
     ];
   }
   if (tab === "dc") {
     return [
-      { label: "新能源 (kW)", cur: fmtNum(m.dcRenewableCurrentKw, 2), tgt: fmtNum(m.dcRenewableTargetKw, 2), curKey: "dc_renewable_current_kw", tgtKey: "dc_renewable_target_kw" },
-      { label: "新能源最大可发 (kW)", cur: fmtNum(m.dcRenewableMaxAvailableKw, 2), tgt: "--" },
-      { label: "风电 (kW)", cur: fmtNum(m.dcWindCurrentKw, 2), tgt: fmtNum(m.dcWindTargetKw, 2) },
-      { label: "光伏 (kW)", cur: fmtNum(m.dcPvCurrentKw, 2), tgt: fmtNum(m.dcPvTargetKw, 2) },
-      { label: "储能 (kW)", cur: fmtNum(m.dcStorageCurrentKw, 2), tgt: fmtNum(m.dcStorageTargetKw, 2), curKey: "dc_storage_current_kw", tgtKey: "dc_storage_target_kw" },
-      { label: "储能 SOC (%)", cur: fmtPct(m.dcStorageSoc), tgt: "--", curKey: "dc_storage_soc" },
-      { label: "跟网储能 (kW)", cur: fmtNum(m.dcGridFollowingStorageCurrentKw, 2), tgt: fmtNum(m.dcGridFollowingStorageTargetKw, 2) },
-      { label: "构网储能 (kW)", cur: fmtNum(m.dcGridFormingStorageCurrentKw, 2), tgt: fmtNum(m.dcGridFormingStorageTargetKw, 2) },
-      { label: "负荷 (kW)", cur: fmtNum(m.dcLoadKw, 2), tgt: "--", curKey: "dc_load_kw" }
+      mk(`${t("overview.renewable")} (kW)`, m.dcRenewableCurrentKw, m.dcRenewableTargetKw, { curKey: "dc_renewable_current_kw", tgtKey: "dc_renewable_target_kw" }),
+      mk(`${t("lbl.maxAvail")} (kW)`, m.dcRenewableMaxAvailableKw, null),
+      mk(`${t("devcfg.grpWind")} (kW)`, m.dcWindCurrentKw, m.dcWindTargetKw),
+      mk(`${t("devcfg.grpPv")} (kW)`, m.dcPvCurrentKw, m.dcPvTargetKw),
+      mk(`${t("overview.storage")} (kW)`, m.dcStorageCurrentKw, m.dcStorageTargetKw, { curKey: "dc_storage_current_kw", tgtKey: "dc_storage_target_kw" }),
+      mk("SOC (%)", m.dcStorageSoc, null, { curKey: "dc_storage_soc", isPct: true }),
+      mk(`${t("cat.dcGridStorage")} (kW)`, m.dcGridFollowingStorageCurrentKw, m.dcGridFollowingStorageTargetKw),
+      mk(`${t("cat.dcBalStorage")} (kW)`, m.dcGridFormingStorageCurrentKw, m.dcGridFormingStorageTargetKw),
+      mk(`${t("overview.load")} (kW)`, m.dcLoadKw, null, { curKey: "dc_load_kw" })
     ];
   }
   if (tab === "hydrogen") {
     return [
-      { label: "电制氢功率 (kW)", cur: fmtNum(m.electrolyzerCurrentKw, 2), tgt: fmtNum(m.electrolyzerTargetKw, 2), curKey: "electrolyzer_current_kw", tgtKey: "electrolyzer_target_kw" },
-      { label: "产氢流量 (Nm³/h)", cur: fmtNum(m.electrolyzerFlowCurrentNm3h, 2), tgt: fmtNum(m.electrolyzerFlowTargetNm3h, 2) },
-      { label: "燃料电池功率 (kW)", cur: fmtNum(m.fuelCellCurrentKw, 2), tgt: fmtNum(m.fuelCellTargetKw, 2), curKey: "fuel_cell_current_kw", tgtKey: "fuel_cell_target_kw" },
-      { label: "耗氢流量 (Nm³/h)", cur: fmtNum(m.fuelCellFlowCurrentNm3h, 2), tgt: fmtNum(m.fuelCellFlowTargetNm3h, 2) },
-      { label: "储氢罐压力 (MPa)", cur: fmtNum(m.hydrogenStoragePressureMpa, 2), tgt: "--", curKey: "hydrogen_pressure_mpa" },
-      { label: "储氢罐 SOC (%)", cur: fmtPct(m.hydrogenStorageSoc), tgt: "--", curKey: "hydrogen_soc" },
-      { label: "储氢净流量 (Nm³/h)", cur: fmtNum(m.hydrogenStorageFlowNm3h, 2), tgt: "--" }
+      mk(`${t("cat.electrolyzer")} (kW)`, m.electrolyzerCurrentKw, m.electrolyzerTargetKw, { curKey: "electrolyzer_current_kw", tgtKey: "electrolyzer_target_kw" }),
+      mk(`H₂ ↑ (Nm³/h)`, m.electrolyzerFlowCurrentNm3h, m.electrolyzerFlowTargetNm3h),
+      mk(`${t("cat.fuelCell")} (kW)`, m.fuelCellCurrentKw, m.fuelCellTargetKw, { curKey: "fuel_cell_current_kw", tgtKey: "fuel_cell_target_kw" }),
+      mk(`H₂ ↓ (Nm³/h)`, m.fuelCellFlowCurrentNm3h, m.fuelCellFlowTargetNm3h),
+      mk(`${t("wb.guardH2")} (MPa)`, m.hydrogenStoragePressureMpa, null, { curKey: "hydrogen_pressure_mpa" }),
+      mk(`${t("cat.hydroTank")} SOC (%)`, m.hydrogenStorageSoc, null, { curKey: "hydrogen_soc", isPct: true }),
+      mk(`H₂ Net (Nm³/h)`, m.hydrogenStorageFlowNm3h, null)
     ];
   }
   const renCur = Number(m.acRenewableCurrentKw || 0) + Number(m.dcRenewableCurrentKw || 0);
@@ -363,17 +509,17 @@ function getMetricRowsForScope(tab, m) {
   const stCur = Number(m.acStorageCurrentKw || 0) + Number(m.dcStorageCurrentKw || 0);
   const stTgt = Number(m.acStorageTargetKw || 0) + Number(m.dcStorageTargetKw || 0);
   return [
-    { label: "总负荷 (kW)", cur: fmtNum(m.loadKw, 2), tgt: "--", curKey: "load_kw" },
-    { label: "总新能源 (kW)", cur: fmtNum(renCur, 2), tgt: fmtNum(renTgt, 2), curKey: "renewable_current_kw", tgtKey: "renewable_target_kw" },
-    { label: "最大可发 (kW)", cur: fmtNum(renMax, 2), tgt: "--", curKey: "renewable_max_available_kw" },
-    { label: "总风电 (kW)", cur: fmtNum(windCur, 2), tgt: fmtNum(windTgt, 2), curKey: "wind_current_kw", tgtKey: "wind_target_kw" },
-    { label: "总光伏 (kW)", cur: fmtNum(pvCur, 2), tgt: fmtNum(pvTgt, 2), curKey: "pv_current_kw", tgtKey: "pv_target_kw" },
-    { label: "总储能 (kW)", cur: fmtNum(stCur, 2), tgt: fmtNum(stTgt, 2), curKey: "storage_current_kw", tgtKey: "storage_target_kw" },
-    { label: "总储能 SOC (%)", cur: fmtPct(m.totalStorageSoc ?? m.storageSoc), tgt: "--", curKey: "storage_soc" },
-    { label: "总柴发 (kW)", cur: fmtNum(m.totalDieselCurrentKw ?? m.dieselCurrentKw, 2), tgt: fmtNum(m.totalDieselTargetKw ?? m.dieselTargetKw, 2), curKey: "diesel_current_kw", tgtKey: "diesel_target_kw" },
-    { label: "柴发下限 (kW)", cur: fmtNum(m.totalDieselMinKw ?? m.dieselMinKw, 2), tgt: "--", curKey: "diesel_min_kw" },
-    { label: "ACDC 变流 (kW)", cur: fmtNum(m.acdcCurrentKw, 2), tgt: fmtNum(m.acdcTargetKw, 2), curKey: "acdc_current_kw", tgtKey: "acdc_target_kw" },
-    { label: "弃电功率 (kW)", cur: fmtNum(m.curtailKw, 2), tgt: "--" }
+    mk(`${t("overview.load")} (kW)`, m.loadKw, null, { curKey: "load_kw" }),
+    mk(`${t("overview.renewable")} (kW)`, renCur, renTgt, { curKey: "renewable_current_kw", tgtKey: "renewable_target_kw" }),
+    mk(`${t("lbl.maxAvail")} (kW)`, renMax, null, { curKey: "renewable_max_available_kw" }),
+    mk(`${t("devcfg.grpWind")} (kW)`, windCur, windTgt, { curKey: "wind_current_kw", tgtKey: "wind_target_kw" }),
+    mk(`${t("devcfg.grpPv")} (kW)`, pvCur, pvTgt, { curKey: "pv_current_kw", tgtKey: "pv_target_kw" }),
+    mk(`${t("overview.storage")} (kW)`, stCur, stTgt, { curKey: "storage_current_kw", tgtKey: "storage_target_kw" }),
+    mk(`${t("overview.totalSoc")} (%)`, m.totalStorageSoc ?? m.storageSoc, null, { curKey: "storage_soc", isPct: true }),
+    mk(`${t("cat.diesel")} (kW)`, m.totalDieselCurrentKw ?? m.dieselCurrentKw, m.totalDieselTargetKw ?? m.dieselTargetKw, { curKey: "diesel_current_kw", tgtKey: "diesel_target_kw" }),
+    mk(`${t("cat.diesel")} Min (kW)`, m.totalDieselMinKw ?? m.dieselMinKw, null, { curKey: "diesel_min_kw" }),
+    mk(`${t("cat.converter")} (kW)`, m.acdcCurrentKw, m.acdcTargetKw, { curKey: "acdc_current_kw", tgtKey: "acdc_target_kw" }),
+    mk(`${t("overview.curtail")} (kW)`, m.curtailKw, null)
   ];
 }
 
@@ -424,9 +570,10 @@ function renderAgcMetricsTable() {
       <thead>
         <tr>
           <th class="col-check"></th>
-          <th>指标</th>
+          <th>${t("agc.metricsTitle")}</th>
           <th class="num">${t("lbl.current")}</th>
           <th class="num">${t("lbl.target")}</th>
+          <th class="num">${t("lbl.delta")}</th>
         </tr>
       </thead>
       <tbody>
@@ -435,14 +582,19 @@ function renderAgcMetricsTable() {
           const anySelected = rowKeys.some((k) => AGCState.selectedSeries.has(k));
           const allSelected = rowKeys.length > 0 && rowKeys.every((k) => AGCState.selectedSeries.has(k));
           const checkCell = rowKeys.length
-            ? `<input type="checkbox" data-row-keys="${rowKeys.join(",")}" ${allSelected ? "checked" : ""} title="${allSelected ? "取消勾选以移除本行全部曲线" : "勾选以显示本行全部曲线"}" />`
+            ? `<input type="checkbox" data-row-keys="${rowKeys.join(",")}" ${allSelected ? "checked" : ""} />`
             : "";
+          const hasDelta = r.deltaNum !== null && r.deltaNum !== undefined && Number.isFinite(r.deltaNum);
+          const dAbs = hasDelta ? Math.abs(r.deltaNum) : 0;
+          const dCls = hasDelta && dAbs >= 0.05 ? (r.deltaNum > 0 ? "val-pos" : "val-neg") : "muted";
+          const dTxt = hasDelta ? fmtSigned(r.deltaNum, 2) : "—";
           return `
             <tr class="${anySelected ? "is-selected" : ""}">
               <td class="col-check">${checkCell}</td>
               <td>${escapeHtml(r.label)}</td>
               <td class="num">${renderMetricValCell(r.cur, r.curKey, false)}</td>
               <td class="num">${renderMetricValCell(r.tgt, r.tgtKey, true)}</td>
+              <td class="num mono ${dCls}">${dTxt}</td>
             </tr>`;
         }).join("")}
       </tbody>
@@ -596,22 +748,27 @@ function renderAgcStrategyTable(forceRebuild = false) {
     const arrow = active ? (agcStrategySortAsc ? "▲" : "▼") : "";
     return `<th class="num is-sortable ${active ? "is-sorted" : ""}" data-strat-sort="${field}">${label}${arrow ? `<span class="sort-arrow">${arrow}</span>` : ""}</th>`;
   };
+  const comp = activeAgcComparison();
+  const baseTargetMap = (comp && comp.baseline_targets) || null;
+  const hasBaseCol = Boolean(baseTargetMap);
   const nextTargetMap = new Map();
   wrap.innerHTML = `
     <table class="data-table">
       <thead>
         <tr>
-          <th>分类</th>
+          <th>${t("col.category")}</th>
           <th>${t("col.device")}</th>
           <th style="width:96px;">${t("devcfg.ctrlState")}</th>
-          <th>模式</th>
+          <th>${t("topbar.mode")}</th>
           ${sortTh("current_kw", `${t("lbl.current")} (kW)`)}
           <th class="num">${t("lbl.maxAvail")} (kW)</th>
+          ${hasBaseCol ? `<th class="num">${t("lbl.baseTarget")}</th>` : ""}
           ${sortTh("target_kw", `${t("lbl.target")} (kW)`)}
+          ${hasBaseCol ? `<th class="num">${t("lbl.vsBase")}</th>` : ""}
           ${sortTh("abs_delta", "ΔP (kW)")}
           ${sortTh("soc", "SOC (%)")}
-          <th>执行状态</th>
-          <th>策略说明</th>
+          <th>${t("wb.colAck")}</th>
+          <th>${t("overview.decisionSummary")}</th>
         </tr>
       </thead>
       <tbody>
@@ -629,11 +786,21 @@ function renderAgcStrategyTable(forceRebuild = false) {
           const tagsHtml = Array.isArray(r.limit_tags) && r.limit_tags.length
             ? r.limit_tags.map((tg) => `<span class="limit-chip">⚡ ${escapeHtml(tg)}</span>`).join("")
             : "";
+          let baseCellsBefore = "";
+          let baseCellsAfter = "";
+          if (hasBaseCol) {
+            const bRec = baseTargetMap[rowKey];
+            const bTgt = bRec && bRec.target_kw !== null && bRec.target_kw !== undefined ? Number(bRec.target_kw) : null;
+            const vsDiff = (bTgt !== null && r.target_kw !== null && r.target_kw !== undefined) ? (Number(r.target_kw) - bTgt) : null;
+            const vsCls = vsDiff !== null && Math.abs(vsDiff) >= 0.05 ? (vsDiff > 0 ? "val-pos" : "val-neg") : "muted";
+            baseCellsBefore = `<td class="num muted">${bTgt !== null ? fmtNum(bTgt, 2) : "—"}</td>`;
+            baseCellsAfter = `<td class="num mono ${vsCls}">${vsDiff !== null ? fmtSigned(vsDiff, 2) : "—"}</td>`;
+          }
           return `
             <tr class="${r.changed ? "is-selected" : ""}">
               <td>${escapeHtml(r.category)}</td>
               <td>
-                <button type="button" class="link-dev-btn" data-jump-dev-type="${escapeHtml(r.dev_type)}" data-jump-dev-name="${escapeHtml(r.dev_name)}" data-jump-set-type="${escapeHtml(setType)}" title="打开设备配置与96点曲线">
+                <button type="button" class="link-dev-btn" data-jump-dev-type="${escapeHtml(r.dev_type)}" data-jump-dev-name="${escapeHtml(r.dev_name)}" data-jump-set-type="${escapeHtml(setType)}">
                   ${escapeHtml(r.dev_name)}
                 </button>
               </td>
@@ -647,8 +814,10 @@ function renderAgcStrategyTable(forceRebuild = false) {
               <td class="mono">${escapeHtml(r.control_mode || "--")}</td>
               <td class="num">${fmtNum(r.current_kw, 2)}</td>
               <td class="num">${fmtNum(r.available_kw, 2)}</td>
+              ${baseCellsBefore}
               ${_renderEnvelopeTargetCell(r, flashCls)}
-              <td class="num ${deltaCls}">${r.delta_kw !== null && r.delta_kw !== undefined ? (Number(r.delta_kw) >= 0 ? "+" : "") + fmtNum(r.delta_kw, 2) : "--"}</td>
+              ${baseCellsAfter}
+              <td class="num ${deltaCls}">${r.delta_kw !== null && r.delta_kw !== undefined ? fmtSigned(r.delta_kw, 2) : "--"}</td>
               ${_renderSocMiniCell(r.soc)}
               <td><span class="badge ${st.cls}" title="${escapeHtml(r.dispatch_message || "")}">${escapeHtml(st.label)}</span></td>
               <td class="ellipsis" title="${escapeHtml(r.status_label)}">${tagsHtml}${escapeHtml(r.status_label)}</td>
@@ -716,8 +885,13 @@ function renderAgcStrategyTable(forceRebuild = false) {
         });
         sel.classList.remove("state-closed", "state-track", "state-open");
         sel.classList.add(nextState === "track" ? "state-track" : (nextState === "open" ? "state-open" : "state-closed"));
+        const liveRows = AGCState.control?.latest?.command_rows;
+        if (Array.isArray(liveRows)) {
+          const hitRow = liveRows.find((it) => it.dev_type === dt && it.dev_name === dn);
+          if (hitRow) hitRow.device_control_state = nextState;
+        }
         const stateLbl = devCfgControlStateMeta(nextState).label;
-        showToast(`${dn} 已切换为「${stateLbl}」（下一周期生效）`, "ok");
+        showToast(`${dn} → ${stateLbl}`, "ok");
       } catch (err) {
         showToast(err.message, "danger");
       } finally {
@@ -732,7 +906,7 @@ function renderAgcTrendChart() {
   const legendEl = document.getElementById("agcTrendLegend");
   if (!canvas) return;
   const pts = (AGCState.trendData && AGCState.trendData.points) || [];
-  const labels = pts.map((p) => p.time_label || (p.recorded_at || "").slice(11, 19));
+  const labels = formatTrendAxisLabels(pts, AGCState.trendWindow);
 
   const activeSeries = [];
   TREND_SERIES_META.forEach((meta) => {
@@ -808,14 +982,232 @@ function renderAgcTrendChart() {
     };
   }
 
+  const onlyPressure = visibleSeries.length === 1 && visibleSeries[0].unit === "MPa";
   drawLineChart(canvas, {
     labels,
     series: visibleSeries,
-    leftUnit: "kW",
+    leftUnit: onlyPressure ? "MPa" : "kW",
     rightUnit: "%",
     emptyText,
     emptyAction
   });
+}
+
+function renderAgcEvalAndComparePane() {
+  const evalBox = document.getElementById("agcEvalSummaryBox");
+  const matWrap = document.getElementById("agcScenarioMatrixWrap");
+  const spreadWrap = document.getElementById("agcDeviceSpreadWrap");
+  const sampleTag = document.getElementById("agcCompareSampleTag");
+  if (!evalBox || !matWrap || !spreadWrap) return;
+
+  const ev = activeAgcEvaluation();
+  if (!ev || !ev.ready) {
+    renderEmptyTable(evalBox, {
+      text: t("empty.noStrategy"),
+      actionLabel: `⚡ ${t("agc.calcOnce")}`,
+      onAction: () => document.getElementById("agcCalcOnceBtn")?.click()
+    });
+  } else {
+    const r = ev.renewable || {};
+    const dc = ev.diesel_carbon || {};
+    const sf = ev.safety || {};
+    const sl = ev.solver || {};
+    const gradeCls = ev.status === "ok" ? "badge-ok" : (ev.status === "warn" ? "badge-warn" : "badge-danger");
+    const h2PressTxt = sf.hydrogen_pressure_mpa !== null && sf.hydrogen_pressure_mpa !== undefined
+      ? `${fmtNum(sf.hydrogen_pressure_mpa, 2)} [${fmtNum(sf.hydrogen_low_guard_mpa, 1)}~${fmtNum(sf.hydrogen_high_guard_mpa, 1)}] MPa`
+      : "—";
+    const utilGainCls = Number(r.utilization_gain_pct || 0) > 0.05 ? "val-pos" : (Number(r.utilization_gain_pct || 0) < -0.05 ? "val-neg" : "muted");
+    const dgDeltaCls = Number(dc.diesel_delta_kw || 0) < -0.05 ? "val-pos" : (Number(dc.diesel_delta_kw || 0) > 0.05 ? "val-warn" : "muted");
+    const balCls = Number(sl.max_balance_delta_kw || 0) <= 0.1 ? "val-pos" : (Number(sl.max_balance_delta_kw || 0) <= 0.5 ? "val-warn" : "val-neg");
+
+    evalBox.innerHTML = `
+      <div class="eval-head-strip">
+        <span class="eval-title-lbl">${escapeHtml(t("agc.evalTitle"))}</span>
+        <span class="badge ${gradeCls} mono">${escapeHtml(ev.grade)} · ${fmtNum(ev.score, 1)} / 100</span>
+      </div>
+      <table class="data-table eval-kv-table">
+        <tbody>
+          <tr>
+            <td>${escapeHtml(t("agc.evalUtil"))}</td>
+            <td class="num mono">
+              <span>${fmtNum(r.cur_utilization_pct, 1)}% → <strong>${fmtNum(r.tgt_utilization_pct, 1)}%</strong></span>
+              <span class="${utilGainCls}">(${fmtSigned(r.utilization_gain_pct, 1, "%")})</span>
+            </td>
+          </tr>
+          <tr>
+            <td>${escapeHtml(t("agc.evalGreenShare"))}</td>
+            <td class="num mono">${fmtNum(r.cur_green_share_pct, 1)}% → <strong>${fmtNum(r.tgt_green_share_pct, 1)}%</strong></td>
+          </tr>
+          <tr>
+            <td>${escapeHtml(t("agc.evalCurtail"))}</td>
+            <td class="num mono">
+              <strong class="${Number(r.curtail_kw || 0) > 0.5 ? "val-warn" : "val-pos"}">${fmtNum(r.curtail_kw, 2)} kW</strong>
+              <span class="muted">· ${escapeHtml(curtailReasonText(r.curtail_reason))}</span>
+            </td>
+          </tr>
+          <tr>
+            <td>${escapeHtml(t("cat.diesel"))} / ${escapeHtml(t("agc.evalDgMargin"))}</td>
+            <td class="num mono">
+              <span>${fmtNum(dc.diesel_current_kw, 1)} → <strong>${fmtNum(dc.diesel_target_kw, 1)} kW</strong></span>
+              <span class="${dgDeltaCls}">(${fmtSigned(dc.diesel_delta_kw, 1)})</span>
+              <span class="muted">· +${fmtNum(dc.diesel_margin_kw, 1)}</span>
+            </td>
+          </tr>
+          <tr>
+            <td>${escapeHtml(t("agc.evalFuelSave"))} / CO₂</td>
+            <td class="num mono"><strong class="val-pos">${fmtNum(dc.fuel_saved_lph, 1)} L/h</strong> · ${fmtNum(dc.co2_avoided_kgph, 1)} kg/h</td>
+          </tr>
+          <tr>
+            <td>${escapeHtml(t("agc.evalSocBand"))} / ${escapeHtml(t("agc.evalDerate"))}</td>
+            <td class="num mono">${sf.storage_soc_pct !== null && sf.storage_soc_pct !== undefined ? `${fmtNum(sf.storage_soc_pct, 1)}%` : "--"} [${fmtNum(sf.soc_min_pct, 0)}~${fmtNum(sf.soc_max_pct, 0)}%] · ${fmtNum(sf.charge_derating_pct, 0)}/${fmtNum(sf.discharge_derating_pct, 0)}%</td>
+          </tr>
+          <tr>
+            <td>${escapeHtml(t("agc.evalH2Guard"))}</td>
+            <td class="num mono">${h2PressTxt}</td>
+          </tr>
+          <tr>
+            <td>${escapeHtml(t("agc.evalBalance"))} / ${escapeHtml(t("agc.evalActCount"))}</td>
+            <td class="num mono"><strong class="${balCls}">${fmtNum(sl.max_balance_delta_kw, 3)} kW</strong> · ${sl.changed_device_count}/${sl.total_device_count} (${sl.deadband_hold_count} hold)</td>
+          </tr>
+          <tr>
+            <td>${escapeHtml(t("agc.evalSolveMs"))}</td>
+            <td class="num mono">${fmtNum(sl.total_ms, 1)} ms <span class="muted">(T:${fmtNum(sl.topology_ms, 1)} B:${fmtNum(sl.build_ms, 1)} S:${fmtNum(sl.solve_ms, 1)})</span></td>
+          </tr>
+        </tbody>
+      </table>`;
+  }
+
+  const cmpData = agcScenarioCompareData;
+  if (!cmpData || !Array.isArray(cmpData.scenarios) || !cmpData.scenarios.length) {
+    renderEmptyTable(matWrap, {
+      text: "—",
+      actionLabel: t("agc.cmpRunBtn"),
+      onAction: () => refreshAgcScenarioCompare()
+    });
+    spreadWrap.innerHTML = "";
+    return;
+  }
+
+  if (sampleTag) {
+    sampleTag.textContent = String(cmpData.sampled_at || "").replace("T", " ").slice(11, 19);
+  }
+
+  const scenNameMap = {
+    current: t("agc.cmpScenCurrent"),
+    standard: t("agc.cmpScenStandard"),
+    aggressive_renewable: t("agc.cmpScenAggressive"),
+    conservative_protection: t("agc.cmpScenConservative")
+  };
+  const scens = cmpData.scenarios;
+  const bestScore = Math.max(...scens.map((s) => Number(s.evaluation?.score || 0)));
+
+  matWrap.innerHTML = `
+    <div class="eval-head-strip">
+      <span class="eval-title-lbl">${escapeHtml(t("agc.cmpTitle"))}</span>
+    </div>
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>${escapeHtml(t("agc.preset"))}</th>
+          <th class="num">${escapeHtml(t("agc.evalScore"))}</th>
+          <th class="num">${escapeHtml(t("overview.renewable"))} (kW)</th>
+          <th class="num">${escapeHtml(t("agc.evalUtil"))}</th>
+          <th class="num">${escapeHtml(t("overview.curtail"))}</th>
+          <th class="num">${escapeHtml(t("cat.diesel"))} (kW)</th>
+          <th class="num">${escapeHtml(t("overview.storage"))} (kW)</th>
+          <th class="num">${escapeHtml(t("agc.evalFuelSave"))}</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        ${scens.map((sc) => {
+          const sev = sc.evaluation || {};
+          const sr = sev.renewable || {};
+          const sdc = sev.diesel_carbon || {};
+          const ssf = sev.safety || {};
+          const isBest = Number(sev.score || 0) >= bestScore - 0.05;
+          const isCur = sc.key === "current";
+          const actBtn = isCur
+            ? `<span class="badge badge-neutral">${escapeHtml(t("agc.cmpActiveTag"))}</span>`
+            : `<button type="button" class="btn btn-xs btn-primary" data-adopt-preset="${escapeHtml(sc.preset)}">${escapeHtml(t("agc.cmpApplyPreset"))}</button>`;
+          return `
+            <tr class="${isBest ? "is-selected" : ""}">
+              <td><strong>${escapeHtml(scenNameMap[sc.key] || sc.preset)}</strong></td>
+              <td class="num mono"><strong>${escapeHtml(sev.grade || "--")} · ${fmtNum(sev.score, 1)}</strong></td>
+              <td class="num">${fmtNum(sr.target_kw, 1)}</td>
+              <td class="num">${fmtNum(sr.tgt_utilization_pct, 1)}%</td>
+              <td class="num ${Number(sr.curtail_kw || 0) > 0.5 ? "val-warn" : ""}">${fmtNum(sr.curtail_kw, 1)}</td>
+              <td class="num">${fmtNum(sdc.diesel_target_kw, 1)}</td>
+              <td class="num">${fmtNum(ssf.storage_target_kw, 1)}</td>
+              <td class="num val-pos">${fmtNum(sdc.fuel_saved_lph, 1)} L/h</td>
+              <td class="num">${actBtn}</td>
+            </tr>`;
+        }).join("")}
+      </tbody>
+    </table>`;
+
+  matWrap.querySelectorAll("button[data-adopt-preset]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const preset = btn.dataset.adoptPreset;
+      if (!preset) return;
+      btn.disabled = true;
+      try {
+        const res = await apiPost("/api/agc/control", { action: "apply_preset", preset });
+        agcPreviewStrategy = null;
+        agcPreviewComparison = null;
+        agcPendingPreviewParams = null;
+        AGCState.control = res.control;
+        const calcRes = await apiPost("/api/agc/control", { action: "calculate_once" });
+        AGCState.control = calcRes.control;
+        renderAgcControlPage(true);
+        await Promise.all([refreshAgcScenarioCompare(), refreshAgcTrendData(), refreshSnapshot()]);
+        showToast(`✓ ${scenNameMap[preset] || preset} (#${calcRes.control.cycle})`, "ok");
+      } catch (err) {
+        showToast(err.message, "danger");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  const devRows = (cmpData.device_matrix || []).slice(0, 30);
+  if (!devRows.length) {
+    spreadWrap.innerHTML = "";
+  } else {
+    spreadWrap.innerHTML = `
+      <div class="eval-head-strip">
+        <span class="eval-title-lbl">${escapeHtml(t("agc.cmpDevDiffTitle"))}</span>
+      </div>
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>${escapeHtml(t("col.device"))}</th>
+            <th class="num">${escapeHtml(t("lbl.current"))}</th>
+            <th class="num">${escapeHtml(scenNameMap.current)}</th>
+            <th class="num">${escapeHtml(scenNameMap.standard)}</th>
+            <th class="num">${escapeHtml(scenNameMap.aggressive_renewable)}</th>
+            <th class="num">${escapeHtml(scenNameMap.conservative_protection)}</th>
+            <th class="num">${escapeHtml(t("agc.cmpSpread"))}</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${devRows.map((dr) => {
+            const tgts = dr.targets || {};
+            const sp = Number(dr.spread_kw || 0);
+            return `
+              <tr class="${sp >= 0.5 ? "is-selected" : ""}">
+                <td>${escapeHtml(dr.dev_name)}</td>
+                <td class="num muted">${fmtNum(dr.current_kw, 1)}</td>
+                <td class="num">${fmtNum(tgts.current, 1)}</td>
+                <td class="num">${fmtNum(tgts.standard, 1)}</td>
+                <td class="num">${fmtNum(tgts.aggressive_renewable, 1)}</td>
+                <td class="num">${fmtNum(tgts.conservative_protection, 1)}</td>
+                <td class="num mono ${sp >= 0.5 ? "val-warn" : "muted"}">${fmtNum(sp, 1)}</td>
+              </tr>`;
+          }).join("")}
+        </tbody>
+      </table>`;
+  }
 }
 
 function renderAgcControlLogTable(data) {
@@ -907,10 +1299,13 @@ function collectAgcParamsForm() {
     if (!el) return;
     if (el.type === "checkbox") {
       out[field] = Boolean(el.checked);
-    } else if (el.dataset.percent === "1") {
-      out[field] = Number(el.value) / 100.0;
     } else {
-      out[field] = Number(el.value);
+      const raw = String(el.value ?? "").trim();
+      const num = Number(raw);
+      if (raw === "" || !Number.isFinite(num)) {
+        throw new Error(`${field}: ${t("devcfg.errInvalid")}`);
+      }
+      out[field] = el.dataset.percent === "1" ? num / 100.0 : num;
     }
   });
   return out;
@@ -1000,14 +1395,13 @@ function bindAgcControlEvents() {
   document.getElementById("agcCalcOnceBtn")?.addEventListener("click", async () => {
     try {
       const res = await apiPost("/api/agc/control", { action: "calculate_once" });
-      agcReplayStrategy = null;
-      agcReplayIslandDiag = null;
-      agcPreviewStrategy = null;
-      agcPreviewIslandDiag = null;
+      exitAgcStrategyReplay();
       AGCState.control = res.control;
       renderAgcControlPage(true);
-      await Promise.all([refreshAgcTrendData(), refreshAgcControlLogs(), refreshSnapshot()]);
-      showToast(`单次计算完成（周期 #${res.control.cycle}）`, "ok");
+      const tasks = [refreshAgcTrendData(), refreshAgcControlLogs(), refreshSnapshot()];
+      if (AGCState.detailTab === "eval") tasks.push(refreshAgcScenarioCompare());
+      await Promise.all(tasks);
+      showToast(`⚡ #${res.control.cycle}`, "ok");
     } catch (err) {
       showToast(err.message, "danger");
     }
@@ -1015,6 +1409,40 @@ function bindAgcControlEvents() {
 
   document.getElementById("agcPreviewBtn")?.addEventListener("click", () => {
     runAgcSandboxPreview();
+  });
+
+  document.getElementById("agcEvalGradeBadge")?.addEventListener("click", () => {
+    const evalTabBtn = document.querySelector('#agcDetailTabs button[data-detail-tab="eval"]');
+    evalTabBtn?.click();
+  });
+
+  document.getElementById("agcApplyPreviewBtn")?.addEventListener("click", async () => {
+    if (!agcPendingPreviewParams) return;
+    try {
+      const preset = agcPendingPreviewPreset || "custom";
+      const saved = await apiPost("/api/agc/control", {
+        action: "save_settings",
+        settings: agcPendingPreviewParams,
+        preset
+      });
+      exitAgcStrategyReplay();
+      AGCState.control = saved.control;
+      const calc = await apiPost("/api/agc/control", { action: "calculate_once" });
+      AGCState.control = calc.control;
+      renderAgcControlPage(true);
+      await Promise.all([refreshAgcTrendData(), refreshAgcControlLogs(), refreshSnapshot()]);
+      showToast(`✓ #${calc.control.cycle}`, "ok");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  });
+
+  document.getElementById("agcTweakPreviewBtn")?.addEventListener("click", () => {
+    document.getElementById("openAgcParamsBtn")?.click();
+  });
+
+  document.getElementById("agcCompareRefreshBtn")?.addEventListener("click", () => {
+    refreshAgcScenarioCompare();
   });
 
   document.getElementById("agcExitSpecialModeBtn")?.addEventListener("click", exitAgcStrategyReplay);
@@ -1087,13 +1515,20 @@ function bindAgcControlEvents() {
       document.querySelectorAll("#agcDetailTabs button").forEach((b) => b.classList.remove("is-active"));
       btn.classList.add("is-active");
       AGCState.detailTab = btn.dataset.detailTab;
-      const isTrend = AGCState.detailTab === "trend";
-      document.getElementById("agcDetailPaneTrend").hidden = !isTrend;
-      document.getElementById("agcTrendToolbar").hidden = !isTrend;
-      document.getElementById("agcDetailPaneLogs").hidden = isTrend;
-      document.getElementById("agcLogToolbar").hidden = isTrend;
-      if (isTrend) renderAgcTrendChart();
-      else refreshAgcControlLogs();
+      const tab = AGCState.detailTab;
+      document.getElementById("agcDetailPaneTrend").hidden = tab !== "trend";
+      document.getElementById("agcTrendToolbar").hidden = tab !== "trend";
+      const evalPane = document.getElementById("agcDetailPaneEval");
+      const evalBar = document.getElementById("agcEvalToolbar");
+      if (evalPane) evalPane.hidden = tab !== "eval";
+      if (evalBar) evalBar.hidden = tab !== "eval";
+      document.getElementById("agcDetailPaneLogs").hidden = tab !== "logs";
+      document.getElementById("agcLogToolbar").hidden = tab !== "logs";
+      if (tab === "trend") renderAgcTrendChart();
+      else if (tab === "eval") {
+        renderAgcEvalAndComparePane();
+        refreshAgcScenarioCompare();
+      } else refreshAgcControlLogs();
     });
   });
 
@@ -1159,21 +1594,29 @@ function bindAgcControlEvents() {
     renderAgcTrendChart();
   });
 
-  // 控制日志筛选与清空
+  // 控制日志筛选（防抖）、全量筛选导出与清空
   document.getElementById("agcLogKeyword")?.addEventListener("input", () => {
-    AGCState.controlLogPage = 1;
-    refreshAgcControlLogs();
+    if (_agcLogDebounceTimer) clearTimeout(_agcLogDebounceTimer);
+    _agcLogDebounceTimer = setTimeout(() => {
+      AGCState.controlLogPage = 1;
+      refreshAgcControlLogs();
+    }, 220);
   });
   document.getElementById("agcLogLevel")?.addEventListener("change", () => {
     AGCState.controlLogPage = 1;
     refreshAgcControlLogs();
   });
-  document.getElementById("agcLogExportCsvBtn")?.addEventListener("click", () => {
-    downloadCsv(
-      "agc_control_logs.csv",
-      ["logged_at", "level", "event_type", "cycle", "subject", "summary"],
-      agcLatestLogsCache.map((it) => [it.logged_at, it.level, it.event_type, it.cycle, it.subject, it.summary])
-    );
+  document.getElementById("agcLogExportCsvBtn")?.addEventListener("click", async () => {
+    try {
+      const kw = document.getElementById("agcLogKeyword")?.value || "";
+      const level = document.getElementById("agcLogLevel")?.value || "all";
+      const qs = new URLSearchParams({ page: "1", page_size: "1000", level, keyword: kw });
+      const full = await apiGet(`/api/agc/logs?${qs.toString()}`);
+      const rows = (full.items || agcLatestLogsCache).map((it) => [it.logged_at, it.level, it.event_type, it.cycle, it.subject, it.summary]);
+      downloadCsv("agc_control_logs.csv", ["logged_at", "level", "event_type", "cycle", "subject", "summary"], rows);
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
   });
 
   document.getElementById("agcLogClearBtn")?.addEventListener("click", async () => {
@@ -1184,21 +1627,32 @@ function bindAgcControlEvents() {
       confirmText: "确认清空"
     });
     if (!ok) return;
-    await apiPost("/api/agc/logs/clear");
-    AGCState.controlLogPage = 1;
-    await refreshAgcControlLogs();
-    showToast("控制决策日志已清空", "ok");
+    try {
+      await apiPost("/api/agc/logs/clear");
+      AGCState.controlLogPage = 1;
+      await refreshAgcControlLogs();
+      showToast("✓", "ok");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
   });
 
-  // 控制参数弹窗
+  // 控制参数弹窗（若处于沙盒预演态，优先回填刚调好的待试参数以便继续微调）
   document.getElementById("openAgcParamsBtn")?.addEventListener("click", async () => {
-    if (!agcPresetsCache) {
-      const p = await apiGet("/api/agc/presets");
-      agcPresetsCache = p.presets || {};
+    try {
+      if (!agcPresetsCache) {
+        const p = await apiGet("/api/agc/presets");
+        agcPresetsCache = p.presets || {};
+        agcDefaultDeratingCache = p.default_derating || null;
+      }
+      const sourceSettings = agcPendingPreviewParams || (AGCState.control && AGCState.control.settings) || {};
+      const sourcePreset = agcPendingPreviewPreset || AGCState.control?.preset;
+      fillAgcParamsForm(sourceSettings, sourcePreset);
+      document.getElementById("agcParamsMessage").textContent = "";
+      document.getElementById("agcParamsDialog")?.showModal();
+    } catch (err) {
+      showToast(err.message, "danger");
     }
-    fillAgcParamsForm((AGCState.control && AGCState.control.settings) || {}, AGCState.control?.preset);
-    document.getElementById("agcParamsMessage").textContent = "";
-    document.getElementById("agcParamsDialog")?.showModal();
   });
 
   document.getElementById("agcPresetSelect")?.addEventListener("change", (ev) => {
@@ -1236,12 +1690,12 @@ function bindAgcControlEvents() {
       const params = collectAgcParamsForm();
       const preset = document.getElementById("agcPresetSelect")?.value || "custom";
       const res = await apiPost("/api/agc/control", { action: "save_settings", settings: params, preset });
-      agcPreviewStrategy = null;
-      agcPreviewIslandDiag = null;
+      exitAgcStrategyReplay();
       AGCState.control = res.control;
       document.getElementById("agcParamsDialog")?.close();
       renderAgcControlPage(true);
-      showToast("AGC 控制参数已保存至 agc.db", "ok");
+      if (AGCState.detailTab === "eval") refreshAgcScenarioCompare();
+      showToast("✓ agc.db", "ok");
     } catch (err) {
       document.getElementById("agcParamsMessage").textContent = err.message;
     }
@@ -1308,13 +1762,31 @@ function bindAgcControlEvents() {
     const ok = await confirmDanger({
       title: "确认恢复默认储能降额曲线？",
       target: "storage_charge/discharge_derating_curve",
-      message: "当前自定义的充放电分段降额点将被默认配置覆盖。"
+      message: "仅恢复充放电分段降额点为默认值，保留其余控制参数不变。"
     });
     if (!ok) return;
-    const res = await apiPost("/api/agc/control", { action: "apply_preset", preset: "standard" });
-    AGCState.control = res.control;
-    openDeratingDialog();
-    showToast("已恢复默认降额曲线", "ok");
+    try {
+      if (!agcDefaultDeratingCache) {
+        const p = await apiGet("/api/agc/presets");
+        agcPresetsCache = p.presets || agcPresetsCache;
+        agcDefaultDeratingCache = p.default_derating || {};
+      }
+      const defChg = agcDefaultDeratingCache?.storage_charge_derating_curve || [{ soc: 0, power_ratio: 1 }, { soc: 1, power_ratio: 1 }];
+      const defDis = agcDefaultDeratingCache?.storage_discharge_derating_curve || [{ soc: 0, power_ratio: 1 }, { soc: 1, power_ratio: 1 }];
+      const res = await apiPost("/api/agc/control", {
+        action: "save_settings",
+        settings: {
+          storage_charge_derating_curve: defChg,
+          storage_discharge_derating_curve: defDis
+        },
+        preset: AGCState.control?.preset || "custom"
+      });
+      AGCState.control = res.control;
+      openDeratingDialog();
+      showToast("✓", "ok");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
   });
 
   // 历史周期翻页按钮

@@ -1357,6 +1357,181 @@ class AGCRealtimeSystemTests(unittest.TestCase):
         self.assertTrue(dl_pdf.startswith(b"%PDF-1."))
         self.assertGreater(len(dl_pdf), 100_000)
 
+    def test_evaluation_comparison_scenario_compare_and_bug_fixes(self) -> None:
+        """验证五维控制评价、预演/复盘基线差值对比、同断面四方案横向对比、批量下发与边界缺陷修复。"""
+        from agc_datasources import _normalize_soc_ratio, _normalize_yk_value
+
+        # 1. 验证 YK 字符串 "0"/"false" 安全归一与 SOC 量纲自适应裁剪
+        self.assertEqual(_normalize_yk_value("0"), 0)
+        self.assertEqual(_normalize_yk_value("false"), 0)
+        self.assertEqual(_normalize_yk_value("off"), 0)
+        self.assertEqual(_normalize_yk_value("1"), 1)
+        self.assertAlmostEqual(_normalize_soc_ratio(0.65), 0.65, places=4)
+        self.assertAlmostEqual(_normalize_soc_ratio(65.0), 0.65, places=4)
+        self.assertAlmostEqual(_normalize_soc_ratio(102.0), 1.0, places=4)
+        self.assertAlmostEqual(_normalize_soc_ratio(-0.02), 0.0, places=4)
+        self.assertIsNone(_normalize_soc_ratio(120.0))
+        self.assertIsNone(_normalize_soc_ratio(-10.0))
+
+        sconn = sqlite3.connect(self.env["scada_db"])
+        sconn.execute("ALTER TABLE ACGenerator ADD COLUMN p_set REAL")
+        sconn.execute("ALTER TABLE ACGenerator ADD COLUMN p_set_cmd_time INTEGER")
+        sconn.execute("ALTER TABLE ACGenerator ADD COLUMN p_set_cmd_status INTEGER DEFAULT 0")
+        sconn.execute("ALTER TABLE ACGenerator ADD COLUMN p_set_cmd_ack_time INTEGER")
+        sconn.execute("ALTER TABLE ACGenerator ADD COLUMN p_set_cmd_notuse INTEGER DEFAULT 0")
+        sconn.execute("ALTER TABLE ACGenerator ADD COLUMN p_set_cmd_rtu INTEGER DEFAULT 3")
+        sconn.execute("ALTER TABLE ACGenerator ADD COLUMN p_set_cmd_pnt INTEGER DEFAULT 1")
+        sconn.execute("ALTER TABLE ACGenerator ADD COLUMN p_set_cmd_max REAL DEFAULT 300")
+        sconn.execute("ALTER TABLE ACGenerator ADD COLUMN p_set_cmd_min REAL DEFAULT 0")
+        sconn.execute("UPDATE ACGenerator SET p_set_cmd_pnt=1 WHERE idx=1")
+        sconn.execute("UPDATE ACGenerator SET p_set_cmd_pnt=2, p_set_cmd_min=-100 WHERE idx=2")
+        sconn.execute("UPDATE ACGenerator SET p_set_cmd_pnt=3 WHERE idx=3")
+        sconn.commit()
+        sconn.close()
+
+        server, service = create_server(
+            host="127.0.0.1",
+            port=0,
+            model_db=self.env["model_db"],
+            scada_db=self.env["scada_db"],
+            svg_path=self.env["svg_path"],
+            agc_db=self.env["agc_db"],
+            start_background=False,
+        )
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(service.close)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{port}"
+
+        def get_json(path: str):
+            with urlopen(f"{base}{path}", timeout=5) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        def post_json(path: str, payload: dict):
+            req = Request(
+                f"{base}{path}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(req, timeout=5) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        # 2. 预设接口返回 default_derating
+        presets_res = get_json("/api/agc/presets")
+        self.assertIn("default_derating", presets_res)
+        self.assertGreaterEqual(len(presets_res["default_derating"]["storage_charge_derating_curve"]), 2)
+        self.assertGreaterEqual(len(presets_res["default_derating"]["storage_discharge_derating_curve"]), 2)
+
+        # 3. 执行两拍计算，验证五维评价 evaluation 与单设备合格率 pass_rate_pct
+        c1 = post_json("/api/agc/control", {"action": "calculate_once"})
+        self.assertTrue(c1["ok"])
+        ev = c1["control"]["evaluation"]
+        self.assertTrue(ev["ready"])
+        self.assertIn(ev["grade"], {"A+", "A", "B", "C", "D"})
+        self.assertGreaterEqual(float(ev["score"]), 0.0)
+        self.assertLessEqual(float(ev["score"]), 100.0)
+        self.assertIn("renewable", ev)
+        self.assertIn("diesel_carbon", ev)
+        self.assertIn("fuel_saved_lph", ev["diesel_carbon"])
+        self.assertIn("co2_avoided_kgph", ev["diesel_carbon"])
+        self.assertIn("safety", ev)
+        self.assertIn("solver", ev)
+
+        snap = get_json("/api/snapshot")
+        self.assertTrue(snap["evaluation"]["ready"])
+        self.assertIn("absolute_second", snap["clock"])
+
+        post_json("/api/agc/control", {"action": "calculate_once"})
+        # 回放第 1 拍应携带相对最新周期的 comparison 差值对比
+        replay_res = get_json("/api/agc/strategy?cycle=1")
+        self.assertTrue(replay_res["ok"])
+        self.assertIsNotNone(replay_res["comparison"])
+        self.assertEqual(replay_res["comparison"]["baseline_cycle"], 2)
+        self.assertIn("deltas", replay_res["comparison"])
+
+        # 4. 沙盒预演返回 comparison 基线差值与 applied_settings
+        prev_res = post_json("/api/agc/preview", {"preset": "aggressive_renewable"})
+        self.assertTrue(prev_res["ok"])
+        self.assertIn("applied_settings", prev_res)
+        self.assertIsNotNone(prev_res["comparison"])
+        self.assertIn("score", prev_res["comparison"]["deltas"])
+        self.assertIn("baseline_targets", prev_res["comparison"])
+
+        # 5. 同断面四方案横向对比接口 /api/agc/compare
+        cmp_res = post_json("/api/agc/compare", {"settings": {"step_coefficient": 0.12}})
+        self.assertTrue(cmp_res["ok"])
+        scen_keys = [s["key"] for s in cmp_res["scenarios"]]
+        self.assertEqual(
+            scen_keys,
+            ["current", "standard", "aggressive_renewable", "conservative_protection"],
+        )
+        for s in cmp_res["scenarios"]:
+            self.assertTrue(s["evaluation"]["ready"])
+        self.assertIsInstance(cmp_res["device_matrix"], list)
+        self.assertGreater(len(cmp_res["device_matrix"]), 0)
+        self.assertIn("spread_kw", cmp_res["device_matrix"][0])
+
+        # 6. 单设备三线考核输出合格率 pass_rate_pct / bias_kw / tolerance_kw
+        trk = get_json("/api/agc/device-tracking?dev_type=ACGenerator&dev_name=%E4%BA%A4%E6%B5%81%E9%A3%8E%E7%94%B5-1&set_type=p_set&window=60")
+        self.assertIn("pass_rate_pct", trk["stats"])
+        self.assertIn("bias_kw", trk["stats"])
+        self.assertIn("tolerance_kw", trk["stats"])
+
+        # 7. 验证 0.0 kW 实测零功率不被吞为 None，以及单事务批量下发接口
+        conn = sqlite3.connect(self.env["scada_db"])
+        conn.execute("UPDATE ACGenerator SET p = 0.0 WHERE name = '交流风电-1'")
+        conn.commit()
+        conn.close()
+        service.refresh_telemetry()
+        cmds_payload = get_json("/api/commands?only_active=0&origin=all")
+        wind_yt = next(r for r in cmds_payload["yt"] if r["dev_name"] == "交流风电-1" and r["set_type"] == "p_set")
+        self.assertEqual(wind_yt["measured_value"], 0.0)
+
+        batch_res = service.adapter.write_scdfe_d_commands_batch(
+            [
+                ("ACGenerator", "交流风电-1", "p_set", 28.5),
+                ("ACGenerator", "交流柴发-1", "p_set", 115.0),
+            ]
+        )
+        self.assertEqual(len(batch_res), 2)
+        self.assertTrue(all(r[0] and r[1] == "pending" for r in batch_res))
+
+    def test_hmi_dom_ids_and_i18n_keys_alignment(self) -> None:
+        """静态审计：验证前端 JS 引用的全部静态 DOM ID 存在于 index.html，且中/英/俄评价对比词条齐全。"""
+        import re
+
+        hmi_dir = Path(__file__).resolve().parents[1] / "web" / "hmi"
+        html_text = (hmi_dir / "index.html").read_text(encoding="utf-8")
+        html_ids = set(re.findall(r'\bid="([^"]+)"', html_text))
+        # 动态在 JS 中创建的 SVG 图层 ID 白名单
+        dynamic_ids = {"agcFlowAnimationLayer", "agcTelemetryOverlayLayer", "agcLogPrev", "agcLogNext", "rtLogPrev", "rtLogNext", "measValSortTh"}
+
+        missing = []
+        for js_path in sorted((hmi_dir / "js").glob("*.js")):
+            js_text = js_path.read_text(encoding="utf-8")
+            for m in re.finditer(r'document\.getElementById\(\s*"([^"$]+)"\s*\)', js_text):
+                dom_id = m.group(1)
+                if dom_id not in html_ids and dom_id not in dynamic_ids:
+                    missing.append(f"{js_path.name}:{dom_id}")
+        self.assertEqual(missing, [], f"Missing DOM IDs in index.html: {missing}")
+
+        i18n_text = (hmi_dir / "js" / "00-i18n.js").read_text(encoding="utf-8")
+        for key in (
+            "agc.tabEval",
+            "agc.evalTitle",
+            "agc.cmpTitle",
+            "agc.applyPreview",
+            "devcfg.discardDraft",
+            "curves.passRate",
+            "lbl.delta",
+            "lbl.baseTarget",
+        ):
+            self.assertGreaterEqual(i18n_text.count(f'"{key}"'), 3, f"i18n key missing in one of 3 locales: {key}")
+
 
 if __name__ == "__main__":
     unittest.main()

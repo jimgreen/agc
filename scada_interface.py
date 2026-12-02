@@ -159,13 +159,18 @@ class ScadaCommandClient:
         token = record.get("token")
         if not isinstance(host, str) or not isinstance(port, int) or not isinstance(token, str):
             raise RuntimeError("SCADA 指令端点文件无效")
+        yk_val = (
+            1 if str(value).strip().lower() in {"1", "true", "on", "yes"} else (
+                0 if str(value).strip().lower() in {"0", "false", "off", "no"} else int(bool(int(float(value))))
+            )
+        ) if kind == "yk" else 0
         payload = {
             "request_id": uuid.uuid4().hex,
             "op": "command",
             "rtu_id": int(rtu),
             "kind": str(kind),
             "point_no": int(pnt),
-            "value": int(bool(value)) if kind == "yk" else float(value),
+            "value": yk_val if kind == "yk" else float(value),
             "token": token,
         }
         raw = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")

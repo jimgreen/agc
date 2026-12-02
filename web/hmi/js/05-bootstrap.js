@@ -45,11 +45,6 @@ const DARK_THEMES = new Set(Array.from(THEME_BY_ID.values()).filter((it) => it.d
 function syncThemePickerTrigger(themeId) {
   const item = THEME_BY_ID.get(themeId) || THEME_BY_ID.get("celestial-aurora");
   if (!item) return;
-  const lbl = document.getElementById("themePickerLabel");
-  if (lbl) {
-    lbl.dataset.i18n = `theme.${item.id}`;
-    lbl.textContent = t(`theme.${item.id}`);
-  }
   const dots = document.querySelectorAll("#themePickerDots .theme-dot");
   if (dots.length >= 3) {
     dots[0].style.background = item.canvas;
@@ -90,15 +85,31 @@ function applyLangChoice(lang) {
   if (AGCState.page === "wallboard") {
     renderWallboardPage();
     renderWallboardTrendChart();
-  } else if (AGCState.page === "agc-control") renderAgcControlPage();
-  else if (AGCState.page === "overview") {
+  } else if (AGCState.page === "agc-control") {
+    renderAgcControlPage(true);
+    if (AGCState.detailTab === "trend") renderAgcTrendChart();
+    else if (AGCState.detailTab === "eval" && typeof renderAgcEvalAndComparePane === "function") renderAgcEvalAndComparePane();
+    else if (AGCState.detailTab === "logs") refreshAgcControlLogs();
+  } else if (AGCState.page === "overview") {
     renderOverviewPage();
     renderOverviewMiniTrendChart();
-  }
-  else if (AGCState.page === "model") renderModelPage();
-  else if (AGCState.page === "measurements") renderMeasurementsPage();
-  else if (AGCState.page === "commands") renderCommandsPage();
-  else if (AGCState.page === "device-config") {
+  } else if (AGCState.page === "model") {
+    renderModelPage();
+  } else if (AGCState.page === "measurements") {
+    renderMeasurementsPage();
+    if (typeof redrawCachedMeasurementTrace === "function") redrawCachedMeasurementTrace();
+  } else if (AGCState.page === "commands") {
+    renderCommandsPage();
+    if (typeof redrawCachedCommandTrace === "function") redrawCachedCommandTrace();
+  } else if (AGCState.page === "curves") {
+    renderCurvesPage();
+  } else if (AGCState.page === "parameters") {
+    refreshRuntimeSettingsPage();
+  } else if (AGCState.page === "history") {
+    refreshRuntimeLogsPage();
+  } else if (AGCState.page === "diagram") {
+    updateDiagramTelemetryOverlay();
+  } else if (AGCState.page === "device-config") {
     renderDeviceConfigsToolbar();
     renderDeviceConfigsTable();
     renderDeviceCurveHeader();
@@ -205,11 +216,19 @@ function updateTopbar() {
   }
 }
 
+const VALID_NAV_PAGES = new Set([
+  "wallboard", "overview", "agc-control", "device-config",
+  "diagram", "model", "measurements", "commands", "curves", "history"
+]);
+
+let _snapshotOffline = false;
+
 async function refreshSnapshot(forceFull = false) {
   try {
     const prevSnap = AGCState.snapshot;
     const prevAgc = (prevSnap && prevSnap.agc_status) || {};
-    const needFullScada = forceFull || !prevSnap || AGCState.page === "measurements" || AGCState.page === "diagram" || AGCState.page === "commands";
+    const manualDlgOpen = Boolean(document.getElementById("manualCmdDialog")?.open);
+    const needFullScada = forceFull || !prevSnap || AGCState.page === "measurements" || AGCState.page === "diagram" || manualDlgOpen;
     const qs = new URLSearchParams();
     if (!needFullScada) {
       qs.set("lite", "1");
@@ -227,6 +246,7 @@ async function refreshSnapshot(forceFull = false) {
         nextSnap.measurements = prevSnap.measurements;
       }
     }
+    _snapshotOffline = false;
     AGCState.snapshot = nextSnap;
     if (AGCState.snapshot.runtime_settings) {
       AGCState.runtimeSettings = AGCState.snapshot.runtime_settings;
@@ -240,18 +260,31 @@ async function refreshSnapshot(forceFull = false) {
       refreshMeasurementTrace();
     }
   } catch (err) {
-    AGCState.snapshot = null;
-    updateTopbar();
+    // 网络瞬断时保留上一帧快照内容，仅将顶栏连接状态标记为离线，杜绝整页闪空
+    _snapshotOffline = true;
+    const dot = document.getElementById("connectionDot");
+    const connText = document.getElementById("connectionText");
+    if (dot) dot.className = "state-dot danger";
+    if (connText) connText.textContent = t("conn.offline");
   }
 }
 
-async function switchPage(pageName) {
-  AGCState.page = pageName;
+async function switchPage(pageName, { syncHash = true } = {}) {
+  const targetPage = VALID_NAV_PAGES.has(pageName) ? pageName : "wallboard";
+  AGCState.page = targetPage;
+  if (syncHash) {
+    try {
+      const targetHash = `#${targetPage}`;
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(null, "", targetHash);
+      }
+    } catch (_e) {}
+  }
   document.querySelectorAll(".page-nav button[data-nav-page]").forEach((b) => {
-    b.classList.toggle("is-active", b.dataset.navPage === pageName);
+    b.classList.toggle("is-active", b.dataset.navPage === targetPage);
   });
   document.querySelectorAll(".page-section").forEach((sec) => {
-    sec.classList.toggle("is-active", sec.dataset.page === pageName);
+    sec.classList.toggle("is-active", sec.dataset.page === targetPage);
   });
   if (typeof syncActiveNavGroupState === "function") {
     syncActiveNavGroupState(true);
@@ -264,32 +297,33 @@ async function switchPage(pageName) {
   }
 
   try {
-    if (pageName === "wallboard") {
+    if (targetPage === "wallboard") {
       renderWallboardPage();
       await refreshWallboardExtraData();
-    } else if (pageName === "overview") {
+    } else if (targetPage === "overview") {
       renderOverviewPage();
       await refreshOverviewTrendData();
-    } else if (pageName === "agc-control") {
+    } else if (targetPage === "agc-control") {
       await refreshAgcControlData();
       if (AGCState.detailTab === "trend") await refreshAgcTrendData();
+      else if (AGCState.detailTab === "eval" && typeof refreshAgcScenarioCompare === "function") await refreshAgcScenarioCompare();
       else await refreshAgcControlLogs();
-    } else if (pageName === "device-config") {
+    } else if (targetPage === "device-config") {
       await refreshDeviceConfigsPage(true);
-    } else if (pageName === "diagram") {
+    } else if (targetPage === "diagram") {
       await refreshSnapshot(true);
       await ensureDiagramLoaded();
-    } else if (pageName === "model") {
+    } else if (targetPage === "model") {
       await renderModelPage();
-    } else if (pageName === "measurements") {
+    } else if (targetPage === "measurements") {
       await refreshSnapshot(true);
-    } else if (pageName === "commands") {
+    } else if (targetPage === "commands") {
       await refreshCommandsPage();
-    } else if (pageName === "curves") {
+    } else if (targetPage === "curves") {
       await refreshCurvesPage();
-    } else if (pageName === "parameters") {
+    } else if (targetPage === "parameters") {
       await refreshRuntimeSettingsPage();
-    } else if (pageName === "history") {
+    } else if (targetPage === "history") {
       await refreshRuntimeLogsPage();
     }
   } catch (err) {
@@ -303,13 +337,14 @@ function redrawActiveCharts() {
     renderWallboardTrendChart();
   } else if (AGCState.page === "overview") {
     renderOverviewMiniTrendChart();
-  } else if (AGCState.page === "agc-control" && AGCState.detailTab === "trend") {
+  } else if (AGCState.page === "agc-control") {
     renderAgcMetricsTable();
-    renderAgcTrendChart();
+    if (AGCState.detailTab === "trend") renderAgcTrendChart();
+    else if (AGCState.detailTab === "eval" && typeof renderAgcEvalAndComparePane === "function") renderAgcEvalAndComparePane();
   } else if (AGCState.page === "measurements") {
-    refreshMeasurementTrace();
+    if (typeof redrawCachedMeasurementTrace === "function") redrawCachedMeasurementTrace();
   } else if (AGCState.page === "commands") {
-    refreshCommandTrace();
+    if (typeof redrawCachedCommandTrace === "function") redrawCachedCommandTrace();
   } else if (AGCState.page === "curves") {
     renderCurvesPage();
   } else if (AGCState.page === "diagram") {
@@ -936,6 +971,8 @@ function bindGlobalShellEvents() {
       if (tab === "trend" && typeof renderOverviewMiniTrendChart === "function") {
         renderOverviewMiniTrendChart();
         requestAnimationFrame(() => renderOverviewMiniTrendChart());
+      } else if (typeof renderOverviewPage === "function") {
+        renderOverviewPage();
       }
     });
   });
@@ -954,6 +991,14 @@ function bindGlobalShellEvents() {
     const alertChk = document.getElementById("runtimeLogAlertOnly");
     if (alertChk) alertChk.checked = true;
     switchPage("history");
+  });
+
+  // 顶栏状态胶囊段点击直达 AGC 控制页
+  document.querySelectorAll("[data-topbar-jump]").forEach((seg) => {
+    seg.addEventListener("click", () => {
+      const target = seg.dataset.topbarJump;
+      if (target) switchPage(target);
+    });
   });
 
   // 顶栏一键紧急停控（高危确认 -> 停自动 + 强制退开环）
@@ -1058,34 +1103,59 @@ function bindGlobalShellEvents() {
     });
   });
 
+  let _resizeRafId = 0;
   window.addEventListener("resize", () => {
-    redrawActiveCharts();
+    if (_resizeRafId) return;
+    _resizeRafId = requestAnimationFrame(() => {
+      _resizeRafId = 0;
+      redrawActiveCharts();
+    });
+  });
+
+  window.addEventListener("hashchange", () => {
+    const rawHash = (window.location.hash || "").replace(/^#/, "").trim();
+    if (rawHash && VALID_NAV_PAGES.has(rawHash) && rawHash !== AGCState.page) {
+      switchPage(rawHash, { syncHash: false });
+    }
   });
 }
 
 let _wbExtraTickCounter = 0;
+let _pollingBusy = false;
+let _lastAgcTrendRevKey = "";
+
 async function pollingTick() {
-  if (document.hidden) return;
-  await refreshSnapshot();
-  if (AGCState.page === "wallboard") {
-    _wbExtraTickCounter = (_wbExtraTickCounter + 1) % 3;
-    if (_wbExtraTickCounter === 0) {
-      await refreshWallboardExtraData();
+  if (document.hidden || _pollingBusy) return;
+  _pollingBusy = true;
+  try {
+    await refreshSnapshot();
+    if (AGCState.page === "wallboard") {
+      _wbExtraTickCounter = (_wbExtraTickCounter + 1) % 3;
+      if (_wbExtraTickCounter === 0) {
+        await refreshWallboardExtraData();
+      }
+    } else if (AGCState.page === "overview") {
+      _wbExtraTickCounter = (_wbExtraTickCounter + 1) % 3;
+      if (_wbExtraTickCounter === 0) {
+        await refreshOverviewTrendData();
+      }
+    } else if (AGCState.page === "agc-control") {
+      await refreshAgcControlData();
+      const agcSt = (AGCState.snapshot && AGCState.snapshot.agc_status) || {};
+      const revKey = `${AGCState.control?.cycle || agcSt.cycle || 0}:${agcSt.strategy_revision || 0}`;
+      if (AGCState.detailTab === "trend" && !AGCState.trendEndMs) {
+        if (revKey !== _lastAgcTrendRevKey || !AGCState.trendData) {
+          _lastAgcTrendRevKey = revKey;
+          await refreshAgcTrendData();
+        }
+      }
+    } else if (AGCState.page === "commands") {
+      await refreshCommandsPage();
+    } else if (AGCState.page === "device-config") {
+      await refreshDeviceConfigsLiveOnly();
     }
-  } else if (AGCState.page === "overview") {
-    _wbExtraTickCounter = (_wbExtraTickCounter + 1) % 3;
-    if (_wbExtraTickCounter === 0) {
-      await refreshOverviewTrendData();
-    }
-  } else if (AGCState.page === "agc-control") {
-    await refreshAgcControlData();
-    if (AGCState.detailTab === "trend" && !AGCState.trendEndMs) {
-      await refreshAgcTrendData();
-    }
-  } else if (AGCState.page === "commands") {
-    await refreshCommandsPage();
-  } else if (AGCState.page === "device-config") {
-    await refreshDeviceConfigsLiveOnly();
+  } finally {
+    _pollingBusy = false;
   }
 }
 
@@ -1107,11 +1177,17 @@ document.addEventListener("DOMContentLoaded", async () => {
     syncWallboardShellControls();
   }
 
+  const initHashPage = (window.location.hash || "").replace(/^#/, "").trim();
+  const startPage = !autoImmersive && VALID_NAV_PAGES.has(initHashPage) ? initHashPage : "wallboard";
+
   await Promise.all([refreshSnapshot(true), refreshAgcControlData(), refreshWallboardExtraData(), refreshOverviewTrendData()]);
   renderWallboardPage();
   renderWallboardTrendChart();
   renderOverviewPage();
   renderOverviewMiniTrendChart();
+  if (startPage !== "wallboard") {
+    await switchPage(startPage, { syncHash: true });
+  }
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {

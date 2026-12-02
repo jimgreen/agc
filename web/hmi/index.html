@@ -51,7 +51,7 @@
         }
       })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=20261202-fix44" />
+    <link rel="stylesheet" href="/styles.css?v=20261202-fix45" />
   </head>
   <body>
     <div class="app-shell">
@@ -73,15 +73,15 @@
         </div>
 
         <div class="topbar-status-strip">
-          <div class="status-seg" data-i18n-title="topbar.mode" title="模式">
+          <div class="status-seg is-clickable" data-topbar-jump="agc-control" data-i18n-title="topbar.mode" title="模式">
             <svg class="pill-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true"><path d="M17 2.1l4 4-4 4"/><path d="M3 12.2v-2a4 4 0 0 1 4-4h14"/><path d="M7 21.9l-4-4 4-4"/><path d="M21 11.8v2a4 4 0 0 1-4 4H3"/></svg>
             <strong id="topbarLoopMode" class="badge badge-info">开环</strong>
           </div>
-          <div class="status-seg" data-i18n-title="topbar.auto" title="自动">
+          <div class="status-seg is-clickable" data-topbar-jump="agc-control" data-i18n-title="topbar.auto" title="自动">
             <svg class="pill-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>
             <strong id="topbarAutoState" class="badge badge-neutral">已停止</strong>
           </div>
-          <div class="status-seg" data-i18n-title="topbar.cycle" title="周期">
+          <div class="status-seg is-clickable" data-topbar-jump="agc-control" data-i18n-title="topbar.cycle" title="周期">
             <svg class="pill-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
             <strong id="topbarCycle" class="mono">#0</strong>
           </div>
@@ -559,29 +559,29 @@
                         <!-- 双垂直母线（自带流光晕层、实心能量核与汇流节点圆环） -->
                         <g class="ef-buses">
                           <!-- 左：直流 750V 母线 -->
-                          <rect x="275" y="48" width="10" height="416" rx="5" fill="#38BDF8" fill-opacity="0.18" />
+                          <rect x="275" y="48" width="10" height="416" rx="5" fill="#0EA5E9" fill-opacity="0.16" />
                           <rect x="277" y="48" width="6" height="416" rx="3" fill="url(#wbDcBusGrad)" filter="url(#wbBusGlow)" />
-                          <line x1="280" y1="54" x2="280" y2="458" stroke="#E0F2FE" stroke-width="1.3" stroke-opacity="0.75" stroke-linecap="round" />
-                          <circle cx="280" cy="94" r="3.8" fill="#38E8DF" />
-                          <circle cx="280" cy="202" r="3.8" fill="#38E8DF" />
-                          <circle cx="280" cy="310" r="3.8" fill="#38E8DF" />
-                          <circle cx="280" cy="396" r="3.8" fill="#38E8DF" />
-                          <circle cx="280" cy="418" r="3.8" fill="#38E8DF" />
-                          <text class="ef-bus-cap mono" x="280" y="40" text-anchor="middle" fill="#38BDF8">DC 750V</text>
+                          <line x1="280" y1="54" x2="280" y2="458" stroke="#FFFFFF" stroke-width="1.2" stroke-opacity="0.55" stroke-linecap="round" />
+                          <circle cx="280" cy="94" r="3.8" fill="#0EA5E9" />
+                          <circle cx="280" cy="202" r="3.8" fill="#0EA5E9" />
+                          <circle cx="280" cy="310" r="3.8" fill="#0EA5E9" />
+                          <circle cx="280" cy="396" r="3.8" fill="#0EA5E9" />
+                          <circle cx="280" cy="418" r="3.8" fill="#0EA5E9" />
+                          <text class="ef-bus-cap ef-bus-cap-dc mono" x="280" y="40" text-anchor="middle">DC 750V</text>
                           <text class="ef-bus-foot" x="280" y="484" text-anchor="middle" data-i18n="overview.dcBus">直流母线</text>
 
                           <!-- 右：交流 380V 母线 -->
-                          <rect x="675" y="48" width="10" height="416" rx="5" fill="#34D399" fill-opacity="0.18" />
+                          <rect x="675" y="48" width="10" height="416" rx="5" fill="#10B981" fill-opacity="0.16" />
                           <rect x="677" y="48" width="6" height="416" rx="3" fill="url(#wbAcBusGrad)" filter="url(#wbBusGlow)" />
-                          <line x1="680" y1="54" x2="680" y2="458" stroke="#D1FAE5" stroke-width="1.3" stroke-opacity="0.75" stroke-linecap="round" />
-                          <circle cx="680" cy="85" r="3.8" fill="#6EE7B7" />
-                          <circle cx="680" cy="94" r="3.8" fill="#38BDF8" />
-                          <circle cx="680" cy="170" r="3.8" fill="#6EE7B7" />
-                          <circle cx="680" cy="255" r="3.8" fill="#6EE7B7" />
-                          <circle cx="680" cy="340" r="3.8" fill="#6EE7B7" />
-                          <circle cx="680" cy="396" r="3.8" fill="#6EE7B7" />
-                          <circle cx="680" cy="426" r="3.8" fill="#6EE7B7" />
-                          <text class="ef-bus-cap mono" x="680" y="40" text-anchor="middle" fill="#34D399">AC 380V</text>
+                          <line x1="680" y1="54" x2="680" y2="458" stroke="#FFFFFF" stroke-width="1.2" stroke-opacity="0.55" stroke-linecap="round" />
+                          <circle cx="680" cy="85" r="3.8" fill="#10B981" />
+                          <circle cx="680" cy="94" r="3.8" fill="#0EA5E9" />
+                          <circle cx="680" cy="170" r="3.8" fill="#10B981" />
+                          <circle cx="680" cy="255" r="3.8" fill="#10B981" />
+                          <circle cx="680" cy="340" r="3.8" fill="#10B981" />
+                          <circle cx="680" cy="396" r="3.8" fill="#10B981" />
+                          <circle cx="680" cy="426" r="3.8" fill="#10B981" />
+                          <text class="ef-bus-cap ef-bus-cap-ac mono" x="680" y="40" text-anchor="middle">AC 380V</text>
                           <text class="ef-bus-foot" x="680" y="484" text-anchor="middle" data-i18n="overview.acBus">交流母线</text>
                         </g>
 
@@ -617,7 +617,7 @@
 
                         <g class="wb-svg-node" id="wbNodeDcLoad" data-wb-diag="DCLoad">
                           <rect class="wb-svg-card" x="14" y="372" width="216" height="92" rx="14" />
-                          <text class="wb-svg-title" x="26" y="395"><tspan fill="#A78BFA">⚡ </tspan><tspan data-i18n="cat.dcLoad">直流负荷</tspan></text>
+                          <text class="wb-svg-title" x="26" y="395"><tspan fill="var(--accent)">◈ </tspan><tspan data-i18n="cat.dcLoad">直流负荷</tspan></text>
                           <text class="wb-svg-meta" x="218" y="395" text-anchor="end">750V</text>
                           <text class="wb-svg-val" x="26" y="426" data-wb-cur>-- kW</text>
                           <text class="wb-svg-tgt" x="26" y="450" data-wb-tgt>◔ --%</text>
@@ -626,7 +626,7 @@
                         <!-- 中枢上桥：DC/AC 双向变流器（加宽加高，与中枢核留足 42px 呼吸间距） -->
                         <g class="wb-svg-node" id="wbNodeAcdc" data-wb-tab="converter">
                           <rect class="wb-svg-card" x="352" y="52" width="256" height="84" rx="16" />
-                          <text class="wb-svg-title" x="368" y="75"><tspan fill="#38BDF8">⇄ </tspan><tspan data-i18n="cat.converter">ACDC变流</tspan></text>
+                          <text class="wb-svg-title" x="368" y="75"><tspan fill="var(--accent)">⇄ </tspan><tspan data-i18n="cat.converter">ACDC变流</tspan></text>
                           <text class="ef-hub-dir mono" x="592" y="75" text-anchor="end" data-wb-dir>◀━▶</text>
                           <text class="wb-svg-val" x="368" y="105" data-wb-cur>-- kW</text>
                           <text class="wb-svg-tgt" x="368" y="126" data-wb-tgt>◎ --</text>
@@ -636,7 +636,7 @@
                         <!-- 中枢核心：AGC 协调优化引擎（宽敞核心舱，字大清晰） -->
                         <g class="wb-svg-node" id="wbCoreEngine" data-wb-tab="all">
                           <rect class="wb-svg-core" x="336" y="178" width="288" height="114" rx="20" />
-                          <text class="wb-svg-title wb-core-title" x="480" y="205" text-anchor="middle">✦ AGC 协调优化中枢</text>
+                          <text class="wb-svg-title wb-core-title" x="480" y="205" text-anchor="middle"><tspan fill="var(--accent)">✦ </tspan><tspan data-i18n="wb.coreTitle">AGC 协调优化中枢</tspan></text>
                           <text id="wbCoreMain" class="wb-svg-val wb-core-val" x="480" y="241" text-anchor="middle">--</text>
                           <text id="wbCoreSub" class="wb-svg-tgt wb-core-sub" x="480" y="272" text-anchor="middle">--</text>
                         </g>
@@ -644,7 +644,7 @@
                         <!-- 中枢下环：燃料电池 <- 储氢罐（大直径环形舱） <- 电制氢 -->
                         <g class="wb-svg-node" id="wbNodeFc" data-wb-tab="hydrogen">
                           <rect class="wb-svg-card" x="304" y="344" width="112" height="104" rx="15" />
-                          <text class="wb-svg-title" x="360" y="370" text-anchor="middle"><tspan fill="#34D399">◈ </tspan><tspan data-i18n="cat.fuelCell">燃料电池</tspan></text>
+                          <text class="wb-svg-title" x="360" y="370" text-anchor="middle"><tspan fill="var(--ok)">◈ </tspan><tspan data-i18n="cat.fuelCell">燃料电池</tspan></text>
                           <text class="wb-svg-val" x="360" y="403" text-anchor="middle" data-wb-cur>-- kW</text>
                           <text class="wb-svg-tgt" x="360" y="431" text-anchor="middle" data-wb-tgt>-- Nm³/h</text>
                         </g>
@@ -652,7 +652,7 @@
                         <g class="wb-svg-node" id="wbNodeH2Tank" data-wb-tab="hydrogen">
                           <circle class="ef-node-ring" cx="480" cy="392" r="41" />
                           <circle class="ef-ring-track" cx="480" cy="392" r="35" />
-                          <circle class="ef-ring-prog" data-wb-ring cx="480" cy="392" r="35" stroke="#06B6D4" transform="rotate(-90 480 392)" />
+                          <circle class="ef-ring-prog" data-wb-ring cx="480" cy="392" r="35" stroke="var(--accent)" transform="rotate(-90 480 392)" />
                           <text class="ef-tank-pct mono" x="480" y="389" text-anchor="middle" data-wb-cur>--%</text>
                           <text class="ef-tank-sub mono" x="480" y="408" text-anchor="middle" data-wb-tgt>-- MPa</text>
                           <text class="ef-bus-foot" x="480" y="452" text-anchor="middle" data-i18n="cat.hydroTank">储氢罐</text>
@@ -660,7 +660,7 @@
 
                         <g class="wb-svg-node" id="wbNodeElz" data-wb-tab="hydrogen">
                           <rect class="wb-svg-card" x="544" y="344" width="112" height="104" rx="15" />
-                          <text class="wb-svg-title" x="600" y="370" text-anchor="middle"><tspan fill="#22D3EE">💧 </tspan><tspan data-i18n="cat.electrolyzer">电制氢</tspan></text>
+                          <text class="wb-svg-title" x="600" y="370" text-anchor="middle"><tspan fill="var(--accent)">◎ </tspan><tspan data-i18n="cat.electrolyzer">电制氢</tspan></text>
                           <text class="wb-svg-val" x="600" y="403" text-anchor="middle" data-wb-cur>-- kW</text>
                           <text class="wb-svg-tgt" x="600" y="431" text-anchor="middle" data-wb-tgt>-- Nm³/h</text>
                         </g>
@@ -697,7 +697,7 @@
 
                         <g class="wb-svg-node" id="wbNodeDiesel" data-wb-tab="diesel">
                           <rect class="wb-svg-card" x="730" y="303" width="216" height="74" rx="14" />
-                          <text class="wb-svg-title" x="742" y="323"><tspan fill="#FB7185">🔥 </tspan><tspan data-i18n="cat.diesel">柴发</tspan></text>
+                          <text class="wb-svg-title" x="742" y="323"><tspan fill="var(--danger)">▲ </tspan><tspan data-i18n="cat.diesel">柴发</tspan></text>
                           <text class="wb-svg-meta" x="934" y="323" text-anchor="end" data-wb-meta>↧ --</text>
                           <text class="wb-svg-val" x="742" y="349" data-wb-cur>-- kW</text>
                           <text class="wb-svg-tgt" x="742" y="368" data-wb-tgt>◎ --</text>
@@ -706,7 +706,7 @@
 
                         <g class="wb-svg-node" id="wbNodeAcLoad" data-wb-diag="ACLoad">
                           <rect class="wb-svg-card" x="730" y="388" width="216" height="76" rx="14" />
-                          <text class="wb-svg-title" x="742" y="408"><tspan fill="#A78BFA">⚡ </tspan><tspan data-i18n="cat.acLoad">交流负荷</tspan></text>
+                          <text class="wb-svg-title" x="742" y="408"><tspan fill="var(--accent)">◈ </tspan><tspan data-i18n="cat.acLoad">交流负荷</tspan></text>
                           <text class="wb-svg-meta" x="934" y="408" text-anchor="end">380V</text>
                           <text class="wb-svg-val" x="742" y="435" data-wb-cur>-- kW</text>
                           <text class="wb-svg-tgt" x="742" y="454" data-wb-tgt>◔ --%</text>
@@ -1272,7 +1272,8 @@
                   <div class="panel-head">
                     <h2><svg class="head-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.93 4.93l2.12 2.12m9.9 9.9l2.12 2.12M4.93 19.07l2.12-2.12m9.9-9.9l2.12-2.12"/></svg><span data-i18n="agc.panelTitle">运行控制</span></h2>
                     <div class="inline-btn-group">
-                      <span id="agcPendingAckBadge" class="badge badge-warn is-pending" hidden>⏳ 0</span>
+                      <button id="agcEvalGradeBadge" type="button" class="badge badge-neutral mono is-clickable" title="">--</button>
+                      <span id="agcPendingAckBadge" class="badge badge-warn is-pending" hidden>◷ 0</span>
                       <span id="agcStateBadge" class="badge badge-neutral">已停止</span>
                     </div>
                   </div>
@@ -1308,6 +1309,14 @@
                         <div class="agc-telemetry-cell">
                           <span class="factor-cell"><svg class="factor-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2"/></svg><span data-i18n="env.solar">辐照度</span></span>
                           <span class="agc-telemetry-val"><strong id="agcEnvSolar" class="mono">--</strong><small>W/m²</small></span>
+                        </div>
+                        <div class="agc-telemetry-cell">
+                          <span class="factor-cell"><svg class="factor-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg><span data-i18n="agc.evalUtil">风光消纳率</span></span>
+                          <span class="agc-telemetry-val"><strong id="agcQuickUtil" class="mono">--</strong><small>%</small></span>
+                        </div>
+                        <div class="agc-telemetry-cell">
+                          <span class="factor-cell"><svg class="factor-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg><span data-i18n="agc.evalFuelSave">清洁替代节油</span></span>
+                          <span class="agc-telemetry-val"><strong id="agcQuickFuelSave" class="mono">--</strong><small>L/h</small></span>
                         </div>
                       </div>
                       <div class="agc-meta-line">
@@ -1356,8 +1365,15 @@
                     </div>
                   </div>
                   <div id="agcModeBanner" class="mode-banner" hidden>
-                    <span id="agcModeBannerText"></span>
-                    <button id="agcExitSpecialModeBtn" type="button" class="btn btn-xs btn-primary" data-i18n="agc.backRealtime">返回实时</button>
+                    <div class="mode-banner-main">
+                      <span id="agcModeBannerText"></span>
+                      <div id="agcCompareDeltaStrip" class="cmp-delta-strip mono"></div>
+                    </div>
+                    <div class="inline-btn-group">
+                      <button id="agcApplyPreviewBtn" type="button" class="btn btn-xs btn-primary" hidden data-i18n="agc.applyPreview">✓ 应用并保存预演参数</button>
+                      <button id="agcTweakPreviewBtn" type="button" class="btn btn-xs" hidden data-i18n="agc.tweakPreview">继续微调</button>
+                      <button id="agcExitSpecialModeBtn" type="button" class="btn btn-xs" data-i18n="agc.backRealtime">返回实时</button>
+                    </div>
                   </div>
                   <div id="agcStrategyTableWrap" class="table-scroll"></div>
                 </section>
@@ -1399,6 +1415,7 @@
                   <div class="panel-head">
                     <div class="tab-bar inline-tabs" id="agcDetailTabs" role="tablist">
                       <button type="button" class="is-active" data-detail-tab="trend" data-i18n="agc.tabTrend">综合趋势曲线</button>
+                      <button type="button" data-detail-tab="eval" data-i18n="agc.tabEval">评价与方案对比</button>
                       <button type="button" data-detail-tab="logs" data-i18n="agc.tabLogs">控制决策日志</button>
                     </div>
                     <div id="agcTrendToolbar" class="chart-toolbar">
@@ -1417,6 +1434,13 @@
                         <option value="43200">1 M</option>
                         <option value="525600">1 Y</option>
                       </select>
+                    </div>
+                    <div id="agcEvalToolbar" class="chart-toolbar" hidden>
+                      <span id="agcCompareSampleTag" class="mono muted">--</span>
+                      <button id="agcCompareRefreshBtn" type="button" class="btn btn-xs">
+                        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                        <span data-i18n="agc.cmpRunBtn">刷新比选</span>
+                      </button>
                     </div>
                     <div id="agcLogToolbar" class="chart-toolbar" hidden>
                       <input id="agcLogKeyword" type="search" class="compact-input" data-i18n-placeholder="filter.keyword" placeholder="搜索..." />
@@ -1444,6 +1468,14 @@
                       <div class="chart-canvas-wrap">
                         <canvas id="agcTrendCanvas" class="chart-canvas"></canvas>
                       </div>
+                    </div>
+                  </div>
+
+                  <div id="agcDetailPaneEval" class="agc-eval-workspace" hidden>
+                    <div id="agcEvalSummaryBox" class="agc-eval-col table-scroll"></div>
+                    <div class="agc-compare-col">
+                      <div id="agcScenarioMatrixWrap" class="table-scroll agc-scen-matrix-box"></div>
+                      <div id="agcDeviceSpreadWrap" class="table-scroll agc-dev-spread-box"></div>
                     </div>
                   </div>
 
@@ -1514,6 +1546,7 @@
                       <button id="devCfgResetBtn" type="button" class="pop-menu-item is-danger" data-pop-close="1" data-i18n="action.restoreDefault">恢复默认</button>
                     </div>
                   </div>
+                  <button id="devCfgDiscardBtn" type="button" class="btn btn-sm" hidden data-i18n="devcfg.discardDraft">放弃修改</button>
                   <button id="devCfgSaveBtn" type="button" class="btn btn-primary btn-sm" disabled data-i18n="action.save">保存</button>
                 </div>
               </div>
@@ -1717,7 +1750,7 @@
                     </div>
                     <div class="filter-inline">
                       <span id="cmdChannelBadge" class="badge badge-info mono" title="控制策略直写 scdfe_d.db 宽表控制列">scdfe_d</span>
-                      <span id="cmdPendingAckBadge" class="badge badge-warn is-pending" hidden>⏳ 0</span>
+                      <span id="cmdPendingAckBadge" class="badge badge-warn is-pending" hidden>◷ 0</span>
                       <input id="cmdKeyword" type="search" class="compact-input" data-i18n-placeholder="filter.keyword" placeholder="搜索..." />
                       <select id="cmdOriginFilter" class="compact-select">
                         <option value="all" data-i18n="cmd.allOrigin">全部来源</option>
@@ -2118,7 +2151,7 @@
                   <td data-i18n="params.trendRetention">趋势留存上限</td>
                   <td id="curTrendRetention" class="num mono">50000</td>
                   <td class="cell-edit">
-                    <select id="inpTrendRetention" class="grid-control">
+                    <select id="inpTrendRetention" class="grid-control num">
                       <option value="10000">10000</option>
                       <option value="50000">50000</option>
                       <option value="100000">100000</option>
@@ -2131,7 +2164,7 @@
                   <td data-i18n="params.retentionDays">历史留存天数</td>
                   <td id="curRetentionDays" class="num mono">30</td>
                   <td class="cell-edit">
-                    <select id="inpRetentionDays" class="grid-control">
+                    <select id="inpRetentionDays" class="grid-control num">
                       <option value="7">7</option>
                       <option value="30">30</option>
                       <option value="90">90</option>
@@ -2144,7 +2177,7 @@
                   <td data-i18n="params.maxCycles">最大留存周期</td>
                   <td id="curMaxCycles" class="num mono">50000</td>
                   <td class="cell-edit">
-                    <select id="inpMaxCycles" class="grid-control">
+                    <select id="inpMaxCycles" class="grid-control num">
                       <option value="5000">5000</option>
                       <option value="20000">20000</option>
                       <option value="50000">50000</option>
@@ -2161,11 +2194,11 @@
                 </tr>
                 <tr>
                   <td data-i18n="params.ackAutoOpen">通道异常自动退开环</td>
-                  <td id="curAckAutoOpen" class="num mono">否</td>
+                  <td id="curAckAutoOpen" class="mono">否</td>
                   <td class="cell-edit">
                     <select id="inpAckAutoOpen" class="grid-control">
-                      <option value="0">关闭</option>
-                      <option value="1">启用</option>
+                      <option value="0" data-i18n="state.off">关闭</option>
+                      <option value="1" data-i18n="state.on">启用</option>
                     </select>
                   </td>
                   <td>—</td>
@@ -2194,7 +2227,7 @@
                   <td data-i18n="params.logPageSize">运行日志分页条数</td>
                   <td id="curLogPageSize" class="num mono">20</td>
                   <td class="cell-edit">
-                    <select id="inpLogPageSize" class="grid-control">
+                    <select id="inpLogPageSize" class="grid-control num">
                       <option value="10">10</option>
                       <option value="20">20</option>
                       <option value="50">50</option>
@@ -2217,7 +2250,7 @@
                 </tr>
                 <tr>
                   <td data-i18n="params.sidebarMode">左栏导航模式</td>
-                  <td id="curSidebarMode" class="num mono">悬浮</td>
+                  <td id="curSidebarMode" class="mono">悬浮</td>
                   <td class="cell-edit">
                     <select id="inpSidebarMode" class="grid-control">
                       <option value="float" data-i18n="nav.modeFloat">悬浮</option>

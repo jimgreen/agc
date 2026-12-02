@@ -1255,14 +1255,21 @@ def _select_slsqp_initial_guess(
     secondary_rhs: np.ndarray,
     base_objective: Any,
     balance_tolerance_kw: float,
+    warm_start_store: Optional[Dict[Any, Any]] = None,
 ) -> np.ndarray:
-    """复用上一周期同拓扑可行解作为 SLSQP 热启动初值，仅在严格可行且不劣于基准解时采用（线程安全 LRU）。"""
+    """复用上一周期同拓扑可行解作为 SLSQP 热启动初值，仅在严格可行且不劣于基准解时采用（支持实例隔离与线程安全 LRU）。"""
     key = (str(island_id), tuple(v.key for v in variables))
-    with _ISLAND_WARM_START_LOCK:
-        cached = _ISLAND_WARM_START_CACHE.get(key)
-        if cached is not None:
-            _ISLAND_WARM_START_CACHE.move_to_end(key)
-            cached = cached.copy()
+    cached = None
+    if warm_start_store is not None:
+        raw_c = warm_start_store.get(key)
+        if isinstance(raw_c, np.ndarray):
+            cached = raw_c.copy()
+    else:
+        with _ISLAND_WARM_START_LOCK:
+            cached = _ISLAND_WARM_START_CACHE.get(key)
+            if cached is not None:
+                _ISLAND_WARM_START_CACHE.move_to_end(key)
+                cached = cached.copy()
     if cached is None or cached.shape != fallback.shape:
         return fallback
     candidate = np.clip(cached, active_lower, active_upper)
@@ -1284,9 +1291,17 @@ def _record_slsqp_warm_start(
     island_id: str,
     variables: Sequence[_Variable],
     solution: np.ndarray,
+    warm_start_store: Optional[Dict[Any, Any]] = None,
 ) -> None:
     key = (str(island_id), tuple(v.key for v in variables))
     arr = np.array(solution, dtype=float, copy=True)
+    if warm_start_store is not None:
+        if key not in warm_start_store and len(warm_start_store) >= _ISLAND_WARM_START_CACHE_MAX:
+            first_k = next(iter(warm_start_store), None)
+            if first_k is not None:
+                warm_start_store.pop(first_k, None)
+        warm_start_store[key] = arr
+        return
     with _ISLAND_WARM_START_LOCK:
         if key in _ISLAND_WARM_START_CACHE:
             _ISLAND_WARM_START_CACHE.move_to_end(key)
@@ -1312,6 +1327,7 @@ def _solve_island(
     external_injection_delta_by_side: Optional[Mapping[str, float]] = None,
     external_injection_delta_by_component: Optional[Mapping[Tuple[str, str], float]] = None,
     balance_delta_warning_kw: float = 0.0,
+    warm_start_store: Optional[Dict[Any, Any]] = None,
 ) -> IslandOptimizationResult:
     started = time.perf_counter()
     island_id = _island_id(component_ids)
@@ -1900,6 +1916,7 @@ def _solve_island(
             secondary_rhs,
             base_objective,
             balance_tolerance_kw,
+            warm_start_store=warm_start_store,
         )
         solved_result = minimize(
             base_objective,
@@ -1935,7 +1952,12 @@ def _solve_island(
             solved_device_values = minimum_delta_values
             solved_balance_delta = minimum_delta
         else:
-            _record_slsqp_warm_start(island_id, ordered, solved_device_values)
+            _record_slsqp_warm_start(
+                island_id,
+                ordered,
+                solved_device_values,
+                warm_start_store=warm_start_store,
+            )
         bounds_valid = bool(
             np.all(solved_device_values >= active_lower - bound_tolerance_kw)
             and np.all(solved_device_values <= active_upper + bound_tolerance_kw)
@@ -1968,6 +1990,7 @@ def _solve_island(
     # 修正有损变流器空载（current==0）反向充电时的分段线性化系数：
     # 初始按 DC->AC (1/eff) 求解，若解出 AC->DC 充电方向（values < 0），切换为 AC->DC 系数 (eff) 并锁上界 0 重解，
     # 杜绝 >100% 效率凭空造电。
+    pre_rev_backup = None
     if success:
         zero_reversed_cols = [
             col
@@ -1978,13 +2001,14 @@ def _solve_island(
             and float(values[col]) < -EPSILON
         ]
         if zero_reversed_cols:
+            pre_rev_backup = (matrix.copy(), rhs.copy(), active_upper.copy())
+            active_upper = active_upper.copy()
             for col in zero_reversed_cols:
                 item = ordered[col]
                 dc_row_idx = index_by_component[item.dc_component_id or "DC"]
                 matrix[dc_row_idx, col] = (
                     item.converter_base_dc_coefficient * item.converter_efficiency
                 )
-                active_upper = active_upper.copy()
                 active_upper[col] = min(float(active_upper[col]), 0.0)
             rhs = matrix @ current - external_delta_vector
             solved, values, solved_balance_delta, success, solver_converged = solve_with_bounds(
@@ -2045,6 +2069,38 @@ def _solve_island(
                         )
                         active_lower = up_lower
                         resolved_coherent = True
+                # 若空载变流器反向锁零阻碍了全岛只涨不降（如直流风光需正向外送），恢复正向范围复核一次
+                if not resolved_coherent and pre_rev_backup is not None:
+                    bak_mat, bak_rhs, bak_upper = pre_rev_backup
+                    if np.all(up_lower <= bak_upper + EPSILON):
+                        cur_mat, cur_rhs = matrix.copy(), rhs.copy()
+                        matrix[:, :] = bak_mat
+                        rhs[:] = bak_rhs
+                        c_solved, c_vals, c_delta, c_ok, c_conv = solve_with_bounds(
+                            up_lower,
+                            bak_upper,
+                            None,
+                        )
+                        c_delta_max = (
+                            float(np.max(np.abs(c_delta))) if c_delta.size else 0.0
+                        )
+                        still_neg = any(
+                            float(c_vals[col]) < -EPSILON for col in zero_reversed_cols
+                        )
+                        if c_ok and not still_neg and c_delta_max <= orig_delta_max + balance_tolerance_kw:
+                            solved, values, solved_balance_delta, success, solver_converged = (
+                                c_solved,
+                                c_vals,
+                                c_delta,
+                                c_ok,
+                                c_conv,
+                            )
+                            active_lower = up_lower
+                            active_upper = bak_upper
+                            resolved_coherent = True
+                        else:
+                            matrix[:, :] = cur_mat
+                            rhs[:] = cur_rhs
                 # 方案 2：若因安全过剩必须弃电，则全岛统一为只降不涨（禁止边弃电边增发打架）
                 if not resolved_coherent:
                     dn_upper = active_upper.copy()
@@ -2323,6 +2379,7 @@ def optimize_topology_islands(
     blocked_component_ids: Iterable[str] = (),
     blocked_reason: str = "拓扑岛包含状态无效设备，按 fail closed 保持当前值",
     external_injection_delta_by_component: Optional[Mapping[Tuple[str, str], float]] = None,
+    warm_start_store: Optional[Dict[Any, Any]] = None,
 ) -> RenewableDispatchOptimizationResult:
     started = time.perf_counter()
     step_coefficient = max(0.0, float(step_coefficient))
@@ -2503,6 +2560,7 @@ def optimize_topology_islands(
                 external_injection_delta_by_side=island_ext_delta_by_side or None,
                 external_injection_delta_by_component=island_ext_delta_by_component or None,
                 balance_delta_warning_kw=balance_delta_warning_kw,
+                warm_start_store=warm_start_store,
             )
         )
     island_results = tuple(island_results_list)

@@ -167,6 +167,7 @@ def _sqlite_ro_connect(path: Path, timeout: float = 5.0) -> sqlite3.Connection:
     conn = sqlite3.connect(uri, uri=True, timeout=timeout, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
+        conn.execute(f"PRAGMA busy_timeout = {int(max(1000, timeout * 1000))}")
         conn.execute("PRAGMA query_only = ON")
     except sqlite3.Error:
         pass
@@ -326,7 +327,56 @@ def _sqlite_rw_connect(path: Path, timeout: float = 5.0) -> sqlite3.Connection:
     conn = sqlite3.connect(str(resolved), timeout=timeout, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute(f"PRAGMA busy_timeout = {int(max(1000, timeout * 1000))}")
+    try:
+        conn.execute("PRAGMA synchronous = NORMAL")
+    except sqlite3.Error:
+        pass
     return conn
+
+
+def _normalize_yk_value(value: Any) -> int:
+    """严格解析遥控（YK）目标值为 0 或 1，防止字符串 '0'/'false' 被误判为 1。"""
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, (int, float)):
+        if not math.isfinite(float(value)):
+            raise ValueError("遥控控制值不能为 NaN 或 Inf")
+        return 1 if int(round(float(value))) != 0 else 0
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in {"1", "true", "on", "yes", "close", "closed"}:
+            return 1
+        if s in {"0", "false", "off", "no", "open", "opened"}:
+            return 0
+        num = _finite(s)
+        if num is not None:
+            return 1 if int(round(num)) != 0 else 0
+    raise ValueError(f"无效的遥控控制值: {value!r}")
+
+
+def _normalize_yt_value(value: Any) -> float:
+    """严格解析遥调（YT）目标值为有限浮点数。"""
+    num = _finite(value)
+    if num is None:
+        raise ValueError(f"遥调控制值必须为有限数值: {value!r}")
+    return float(num)
+
+
+def _normalize_soc_ratio(raw_soc: Any, unit_hint: Any = None) -> Optional[float]:
+    """安全将实时 SOC 归一化至 [0.0, 1.0] 标幺值，拦截越界坏数。"""
+    val = _finite(raw_soc)
+    if val is None:
+        return None
+    u_str = str(unit_hint or "").strip()
+    if "%" in u_str:
+        ratio = val / 100.0
+    elif val > 1.0:
+        ratio = val / 100.0
+    else:
+        ratio = val
+    if ratio < -0.05 or ratio > 1.05:
+        return None
+    return max(0.0, min(1.0, ratio))
 
 
 def _parse_positive_int(val: Any) -> Optional[int]:
@@ -473,9 +523,17 @@ class QinlingDataAdapter:
         self._svg_text: str = ""
         self._svg_signature: str = ""
         self._definition_revision: int = 1
+        self._boot_mono: float = time.monotonic()
+        self._static_lock = threading.RLock()
         self._ro_lock = threading.Lock()
         self._ro_scada_conn: Optional[sqlite3.Connection] = None
         self._ro_scada_tables: Optional[List[str]] = None
+        self._cached_device_parameters: Dict[str, List[Dict[str, Any]]] = {}
+        self._cached_model_def: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+        self._cached_control_defs: List[Dict[str, Any]] = []
+        self._cached_set_value_rows: List[Dict[str, Any]] = []
+        self._cached_run_stat_rows: List[Dict[str, Any]] = []
+        self._cached_set_types_by_dev: Dict[Tuple[str, str], List[str]] = {}
 
         self.reload_static()
 
@@ -491,41 +549,64 @@ class QinlingDataAdapter:
             self._ro_scada_tables = None
 
     def reload_static(self) -> None:
-        """重新加载模型静态表、SVG 接线图与四遥点表。"""
-        self.close()
-        self.svg_file, self.e_file = resolve_svg_file(self.svg_input_path)
-        self.model_tables = load_model_tables(self.model_db, self.e_file)
-        model_rows = self.model_tables.get("Model", [])
-        first = model_rows[0] if model_rows else {}
-        self.model_meta = {
-            "id": str(first.get("name") or "qinling"),
-            "name": str(first.get("name") or "qinling"),
-            "path": str(first.get("path") or ""),
-            "p_base": _finite(first.get("p_base")) or 100.0,
-            "u_unit": str(first.get("u_unit") or "V"),
-            "p_unit": str(first.get("p_unit") or "kW"),
-            "i_unit": str(first.get("i_unit") or "A"),
-            "model_db": str(self.model_db),
-            "scada_db": str(self.scada_db),
-            "svg_file": str(self.svg_file or self.svg_input_path),
-        }
+        """重新加载模型静态表、SVG 接线图与四遥点表（线程安全并预构建只读静态视图缓存）。"""
+        with self._static_lock:
+            self.close()
+            self.svg_file, self.e_file = resolve_svg_file(self.svg_input_path)
+            self.model_tables = load_model_tables(self.model_db, self.e_file)
+            model_rows = self.model_tables.get("Model", [])
+            first = model_rows[0] if model_rows else {}
+            self.model_meta = {
+                "id": str(first.get("name") or "qinling"),
+                "name": str(first.get("name") or "qinling"),
+                "path": str(first.get("path") or ""),
+                "p_base": _finite(first.get("p_base")) or 100.0,
+                "u_unit": str(first.get("u_unit") or "V"),
+                "p_unit": str(first.get("p_unit") or "kW"),
+                "i_unit": str(first.get("i_unit") or "A"),
+                "model_db": str(self.model_db),
+                "scada_db": str(self.scada_db),
+                "svg_file": str(self.svg_file or self.svg_input_path),
+            }
 
-        if self.svg_file is not None and self.svg_file.is_file():
-            self._svg_text = self.svg_file.read_text(encoding="utf-8", errors="ignore")
-            self._svg_signature = hashlib.sha256(self._svg_text.encode("utf-8")).hexdigest()[:16]
-        else:
-            self._svg_text = ""
-            self._svg_signature = ""
+            if self.svg_file is not None and self.svg_file.is_file():
+                self._svg_text = self.svg_file.read_text(encoding="utf-8", errors="ignore")
+                self._svg_signature = hashlib.sha256(self._svg_text.encode("utf-8")).hexdigest()[:16]
+            else:
+                self._svg_text = ""
+                self._svg_signature = ""
 
-        self.control_points, self.control_point_meta = load_control_point_catalog(self.scada_db)
-        self._control_index.clear()
-        self._control_name_index.clear()
-        for pt in self.control_points:
-            if pt.model_table and pt.device_name and pt.metric:
-                self._control_index[(pt.model_table, pt.device_name, pt.metric)] = pt
-            if pt.device_name and pt.metric:
-                self._control_name_index.setdefault((pt.device_name, pt.metric), pt)
-        self._definition_revision += 1
+            self.control_points, self.control_point_meta = load_control_point_catalog(self.scada_db)
+            self._control_index.clear()
+            self._control_name_index.clear()
+            for pt in self.control_points:
+                if pt.model_table and pt.device_name and pt.metric:
+                    self._control_index[(pt.model_table, pt.device_name, pt.metric)] = pt
+                if pt.device_name and pt.metric:
+                    self._control_name_index.setdefault((pt.device_name, pt.metric), pt)
+            self._definition_revision += 1
+
+            # 预构建不可变静态表视图与控制定义，避免每秒采样深/浅拷贝静态模型
+            self._cached_device_parameters = {
+                k: [dict(row) for row in v] for k, v in self.model_tables.items()
+            }
+            self._cached_model_def = {
+                k: {"rows": rows} for k, rows in self._cached_device_parameters.items()
+            }
+            c_defs = self._build_control_definitions()
+            self._cached_control_defs = c_defs
+            self._cached_set_value_rows = [
+                row for row in c_defs if row.get("set_type") not in {"run_stat", "closed_status"}
+            ]
+            self._cached_run_stat_rows = [
+                row for row in c_defs if row.get("set_type") in {"run_stat", "closed_status"}
+            ]
+            by_dev: Dict[Tuple[str, str], List[str]] = {}
+            for crow in self._cached_set_value_rows:
+                by_dev.setdefault(
+                    (str(crow["dev_type"]), str(crow["dev_name"])), []
+                ).append(str(crow["set_type"]))
+            self._cached_set_types_by_dev = by_dev
 
     @property
     def svg_text(self) -> str:
@@ -542,33 +623,175 @@ class QinlingDataAdapter:
         set_type: str,
     ) -> Optional[ScadaControlPoint]:
         """将算法/人工指令目标解析为 SCADA 真实四遥点。"""
-        metrics = SET_TYPE_TO_METRICS.get(set_type, (set_type,))
-        # 对 AcE2Hydro / Hydro2DcE 自动映射到其电气侧实体（ACLoad / DCGenerator）
-        candidate_targets: List[Tuple[str, str]] = [(dev_type, dev_name)]
-        if dev_type == "AcE2Hydro":
-            for row in self.model_tables.get("AcE2Hydro", []):
-                if str(row.get("name", "")) == dev_name:
-                    load_idx = _int_or_default(row.get("idx_ac_load_t1"), -1)
-                    for lrow in self.model_tables.get("ACLoad", []):
-                        if _int_or_default(lrow.get("idx"), -2) == load_idx:
-                            candidate_targets.append(("ACLoad", str(lrow.get("name", ""))))
-        elif dev_type == "Hydro2DcE":
-            for row in self.model_tables.get("Hydro2DcE", []):
-                if str(row.get("name", "")) == dev_name:
-                    gen_idx = _int_or_default(row.get("idx_dc_unit_t1"), -1)
-                    for grow in self.model_tables.get("DCGenerator", []):
-                        if _int_or_default(grow.get("idx"), -2) == gen_idx:
-                            candidate_targets.append(("DCGenerator", str(grow.get("name", ""))))
+        with self._static_lock:
+            metrics = SET_TYPE_TO_METRICS.get(set_type, (set_type,))
+            # 对 AcE2Hydro / Hydro2DcE 自动映射到其电气侧实体（ACLoad / DCGenerator）
+            candidate_targets: List[Tuple[str, str]] = [(dev_type, dev_name)]
+            if dev_type == "AcE2Hydro":
+                for row in self.model_tables.get("AcE2Hydro", []):
+                    if str(row.get("name", "")) == dev_name:
+                        load_idx = _int_or_default(row.get("idx_ac_load_t1"), -1)
+                        for lrow in self.model_tables.get("ACLoad", []):
+                            if _int_or_default(lrow.get("idx"), -2) == load_idx:
+                                candidate_targets.append(("ACLoad", str(lrow.get("name", ""))))
+            elif dev_type == "Hydro2DcE":
+                for row in self.model_tables.get("Hydro2DcE", []):
+                    if str(row.get("name", "")) == dev_name:
+                        gen_idx = _int_or_default(row.get("idx_dc_unit_t1"), -1)
+                        for grow in self.model_tables.get("DCGenerator", []):
+                            if _int_or_default(grow.get("idx"), -2) == gen_idx:
+                                candidate_targets.append(("DCGenerator", str(grow.get("name", ""))))
 
-        for tbl, name in candidate_targets:
-            for metric in metrics:
-                pt = self._control_index.get((tbl, name, metric))
-                if pt is not None:
-                    return pt
-                pt = self._control_name_index.get((name, metric))
-                if pt is not None:
-                    return pt
-        return None
+            for tbl, name in candidate_targets:
+                for metric in metrics:
+                    pt = self._control_index.get((tbl, name, metric))
+                    if pt is not None:
+                        return pt
+                    pt = self._control_name_index.get((name, metric))
+                    if pt is not None:
+                        return pt
+            return None
+
+    def write_scdfe_d_commands_batch(
+        self,
+        commands: Sequence[Tuple[str, str, str, Any]],
+    ) -> List[Tuple[bool, str, str, Optional[ScadaControlPoint], Optional[int]]]:
+        """在单个 SQLite 读写连接与事务内批量向 ``scdfe_d.db`` 写入多条控制指令，降低锁竞争。"""
+        if not commands:
+            return []
+        results: List[Optional[Tuple[bool, str, str, Optional[ScadaControlPoint], Optional[int]]]] = [
+            None
+        ] * len(commands)
+        db_tasks: List[Tuple[int, str, str, ScadaControlPoint, Any]] = []
+
+        for i, (dev_type, dev_name, set_type, value) in enumerate(commands):
+            pt = self.resolve_control_point(dev_type, dev_name, set_type)
+            if pt is None:
+                results[i] = (
+                    False,
+                    "unconfigured",
+                    f"未在 scdfe_d 控制列中找到映射: {dev_type}.{dev_name}.{set_type}",
+                    None,
+                    None,
+                )
+                continue
+            try:
+                norm_val: Any = (
+                    _normalize_yk_value(value) if pt.kind == "yk" else _normalize_yt_value(value)
+                )
+            except ValueError as exc:
+                results[i] = (False, "failed", str(exc), pt, None)
+                continue
+
+            if self._custom_sender is not None:
+                try:
+                    ok = bool(
+                        self._custom_sender(pt.kind, int(pt.rtu_id or 0), int(pt.pnt_no or 0), norm_val)
+                    )
+                    results[i] = (
+                        ok,
+                        "dispatched" if ok else "failed",
+                        "已提交(自定义测试通道)" if ok else "自定义测试通道拒绝",
+                        pt,
+                        int(round(time.time() * 1000)),
+                    )
+                except Exception as exc:
+                    results[i] = (False, "failed", f"自定义通道异常: {exc}", pt, None)
+                continue
+
+            if not pt.scdfe_table or not pt.scdfe_col or pt.scdfe_idx <= 0:
+                results[i] = (
+                    False,
+                    "unconfigured",
+                    f"scdfe_d 未包含设备控制宽表列: {dev_type}.{dev_name}.{set_type}",
+                    pt,
+                    None,
+                )
+                continue
+
+            db_tasks.append((i, dev_type, dev_name, pt, norm_val))
+
+        if db_tasks:
+            if not self.scada_db.is_file():
+                for i, _dt, _dn, pt, _nv in db_tasks:
+                    results[i] = (False, "failed", f"实时库不存在: {self.scada_db}", pt, None)
+            else:
+                try:
+                    conn = _sqlite_rw_connect(self.scada_db, timeout=5.0)
+                    try:
+                        conn.execute("BEGIN IMMEDIATE")
+                        now_base_ms = int(round(time.time() * 1000))
+                        for i, _dt, dev_name, pt, norm_val in db_tasks:
+                            tbl = pt.scdfe_table
+                            col = pt.scdfe_col
+                            idx = int(pt.scdfe_idx)
+                            row = conn.execute(
+                                f'SELECT "{col}_cmd_time", "{col}_cmd_rtu", "{col}_cmd_pnt", "{col}_cmd_notuse" '
+                                f'FROM "{tbl}" WHERE idx = ?',
+                                (idx,),
+                            ).fetchone()
+                            if row is None:
+                                results[i] = (
+                                    False,
+                                    "unconfigured",
+                                    f"scdfe_d 表 {tbl} 中未找到 idx={idx}({dev_name})",
+                                    pt,
+                                    None,
+                                )
+                                continue
+                            rtu_live = _parse_positive_int(row[f"{col}_cmd_rtu"])
+                            pnt_live = _parse_positive_int(row[f"{col}_cmd_pnt"])
+                            notuse_live = _int_or_default(row[f"{col}_cmd_notuse"], 0)
+                            if rtu_live is None or pnt_live is None:
+                                results[i] = (
+                                    False,
+                                    "unconfigured",
+                                    f"scdfe_d 控制点 {tbl}.{dev_name}.{col} 未配置有效 RTU/点号",
+                                    pt,
+                                    None,
+                                )
+                                continue
+                            if notuse_live:
+                                results[i] = (
+                                    False,
+                                    "disabled",
+                                    f"scdfe_d 控制点 {tbl}.{dev_name}.{col} 已禁用闭锁",
+                                    pt,
+                                    None,
+                                )
+                                continue
+                            prev_time = _int_or_default(row[f"{col}_cmd_time"], 0)
+                            cmd_time_ms = max(now_base_ms, prev_time + 1)
+                            conn.execute(
+                                f'UPDATE "{tbl}" SET "{col}" = ?, "{col}_cmd_time" = ?, '
+                                f'"{col}_cmd_status" = ?, "{col}_cmd_ack_time" = NULL WHERE idx = ?',
+                                (norm_val, cmd_time_ms, SCDFE_D_CTRL_STATUS_PENDING, idx),
+                            )
+                            results[i] = (
+                                True,
+                                "pending",
+                                f"已写入 scdfe_d ({tbl}.{col}, RTU {rtu_live}:{pnt_live}) 待回执",
+                                pt,
+                                cmd_time_ms,
+                            )
+                        conn.commit()
+                    except BaseException:
+                        try:
+                            conn.rollback()
+                        except sqlite3.Error:
+                            pass
+                        raise
+                    finally:
+                        conn.close()
+                except sqlite3.Error as exc:
+                    for i, _dt, _dn, pt, _nv in db_tasks:
+                        if results[i] is None:
+                            results[i] = (False, "failed", f"写入 scdfe_d 控制列失败: {exc}", pt, None)
+
+        return [
+            r if r is not None else (False, "failed", "未知下发异常", None, None)
+            for r in results
+        ]
 
     def write_scdfe_d_command(
         self,
@@ -577,95 +800,14 @@ class QinlingDataAdapter:
         set_type: str,
         value: Any,
     ) -> Tuple[bool, str, str, Optional[ScadaControlPoint], Optional[int]]:
-        """将控制策略直写至 ``scdfe_d.db`` 对应设备宽表的控制列组，由 ``scdfe_d`` 统一转发与回执。
-
-        返回 ``(ok, status_code, message, point, cmd_time_ms)``：
-        - 写入成功返回 ``(True, "pending", "已写入 scdfe_d 待回执", pt, cmd_time_ms)``；
-        - 若注入测试用 ``_custom_sender`` 则直接调用自定义回调并返回 ``dispatched`` / ``failed``；
-        - 未配置 / 禁用 / 写库异常返回对应终态且不写脏数据。
-        """
-        pt = self.resolve_control_point(dev_type, dev_name, set_type)
-        if pt is None:
-            return False, "unconfigured", f"未在 scdfe_d 控制列中找到映射: {dev_type}.{dev_name}.{set_type}", None, None
-
-        if self._custom_sender is not None:
-            try:
-                ok = bool(self._custom_sender(pt.kind, int(pt.rtu_id or 0), int(pt.pnt_no or 0), value))
-                return (
-                    ok,
-                    "dispatched" if ok else "failed",
-                    "已提交(自定义测试通道)" if ok else "自定义测试通道拒绝",
-                    pt,
-                    int(round(time.time() * 1000)),
-                )
-            except Exception as exc:
-                return False, "failed", f"自定义通道异常: {exc}", pt, None
-
-        if not pt.scdfe_table or not pt.scdfe_col or pt.scdfe_idx <= 0:
-            return False, "unconfigured", f"scdfe_d 未包含设备控制宽表列: {dev_type}.{dev_name}.{set_type}", pt, None
-
-        if not self.scada_db.is_file():
-            return False, "failed", f"实时库不存在: {self.scada_db}", pt, None
-
-        tbl = pt.scdfe_table
-        col = pt.scdfe_col
-        idx = int(pt.scdfe_idx)
-        norm_val: Any = int(bool(int(float(value)))) if pt.kind == "yk" else float(value)
-
-        try:
-            conn = _sqlite_rw_connect(self.scada_db, timeout=5.0)
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute(
-                    f'SELECT "{col}_cmd_time", "{col}_cmd_rtu", "{col}_cmd_pnt", "{col}_cmd_notuse" '
-                    f'FROM "{tbl}" WHERE idx = ?',
-                    (idx,),
-                ).fetchone()
-                if row is None:
-                    conn.rollback()
-                    return False, "unconfigured", f"scdfe_d 表 {tbl} 中未找到 idx={idx}({dev_name})", pt, None
-
-                rtu_live = _parse_positive_int(row[f"{col}_cmd_rtu"])
-                pnt_live = _parse_positive_int(row[f"{col}_cmd_pnt"])
-                notuse_live = _int_or_default(row[f"{col}_cmd_notuse"], 0)
-                if rtu_live is None or pnt_live is None:
-                    conn.rollback()
-                    return False, "unconfigured", f"scdfe_d 控制点 {tbl}.{dev_name}.{col} 未配置有效 RTU/点号", pt, None
-                if notuse_live:
-                    conn.rollback()
-                    return False, "disabled", f"scdfe_d 控制点 {tbl}.{dev_name}.{col} 已禁用闭锁", pt, None
-
-                prev_time = _int_or_default(row[f"{col}_cmd_time"], 0)
-                cmd_time_ms = max(int(round(time.time() * 1000)), prev_time + 1)
-                conn.execute(
-                    f'UPDATE "{tbl}" SET "{col}" = ?, "{col}_cmd_time" = ?, '
-                    f'"{col}_cmd_status" = ?, "{col}_cmd_ack_time" = NULL WHERE idx = ?',
-                    (norm_val, cmd_time_ms, SCDFE_D_CTRL_STATUS_PENDING, idx),
-                )
-                conn.commit()
-                return (
-                    True,
-                    "pending",
-                    f"已写入 scdfe_d ({tbl}.{col}, RTU {rtu_live}:{pnt_live}) 待回执",
-                    pt,
-                    cmd_time_ms,
-                )
-            except BaseException:
-                try:
-                    conn.rollback()
-                except sqlite3.Error:
-                    pass
-                raise
-            finally:
-                conn.close()
-        except sqlite3.Error as exc:
-            return False, "failed", f"写入 scdfe_d 控制列失败: {exc}", pt, None
+        """将单条控制策略直写至 ``scdfe_d.db`` 对应设备宽表控制列组。"""
+        return self.write_scdfe_d_commands_batch([(dev_type, dev_name, set_type, value)])[0]
 
     def read_scdfe_d_command_states(
         self,
         slots: Sequence[Tuple[str, int, str]],
     ) -> Dict[Tuple[str, int, str], Dict[str, Any]]:
-        """供独立回执监听线程以只读方式批量查询 ``scdfe_d.db`` 中在途指令的返回状态。"""
+        """供独立回执监听线程以只读方式批量查询 ``scdfe_d.db`` 中在途指令的返回状态（复用只读长连接）。"""
         if not slots or not self.scada_db.is_file():
             return {}
         by_table: Dict[str, List[Tuple[int, str]]] = {}
@@ -673,46 +815,54 @@ class QinlingDataAdapter:
             if tbl and col and idx > 0:
                 by_table.setdefault(tbl, []).append((int(idx), col))
         result: Dict[Tuple[str, int, str], Dict[str, Any]] = {}
-        try:
-            conn = _sqlite_ro_connect(self.scada_db, timeout=3.0)
-            try:
-                for tbl, pairs in by_table.items():
-                    idxs = sorted({i for i, _ in pairs})
-                    cols = sorted({c for _, c in pairs})
-                    select_parts = ['"idx"']
-                    for c in cols:
-                        select_parts.extend(
-                            [
-                                f'"{c}"',
-                                f'"{c}_cmd_time"',
-                                f'"{c}_cmd_status"',
-                                f'"{c}_cmd_ack_time"',
-                                f'"{c}_cmd_notuse"',
-                            ]
-                        )
-                    placeholders = ",".join("?" for _ in idxs)
-                    rows = conn.execute(
-                        f'SELECT {", ".join(select_parts)} FROM "{tbl}" WHERE idx IN ({placeholders})',
-                        idxs,
-                    ).fetchall()
-                    row_by_idx = {_int_or_default(r["idx"], 0): r for r in rows}
-                    for idx_val, col in pairs:
-                        r = row_by_idx.get(idx_val)
-                        if r is None:
-                            continue
-                        status_code = _int_or_default(r[f"{col}_cmd_status"], SCDFE_D_CTRL_STATUS_IDLE)
-                        result[(tbl, idx_val, col)] = {
-                            "value": r[col],
-                            "cmd_time": _int_or_default(r[f"{col}_cmd_time"], 0) if r[f"{col}_cmd_time"] is not None else None,
-                            "cmd_status": status_code,
-                            "cmd_status_label": SCDFE_D_CTRL_STATUS_LABELS.get(status_code, str(status_code)),
-                            "cmd_ack_time": _int_or_default(r[f"{col}_cmd_ack_time"], 0) if r[f"{col}_cmd_ack_time"] is not None else None,
-                            "notuse": _int_or_default(r[f"{col}_cmd_notuse"], 0),
-                        }
-            finally:
-                conn.close()
-        except sqlite3.Error:
-            return result
+        with self._ro_lock:
+            for attempt in range(2):
+                try:
+                    if self._ro_scada_conn is None:
+                        self._ro_scada_conn = _sqlite_ro_connect(self.scada_db, timeout=3.0)
+                    for tbl, pairs in by_table.items():
+                        idxs = sorted({i for i, _ in pairs})
+                        cols = sorted({c for _, c in pairs})
+                        select_parts = ['"idx"']
+                        for c in cols:
+                            select_parts.extend(
+                                [
+                                    f'"{c}"',
+                                    f'"{c}_cmd_time"',
+                                    f'"{c}_cmd_status"',
+                                    f'"{c}_cmd_ack_time"',
+                                    f'"{c}_cmd_notuse"',
+                                ]
+                            )
+                        placeholders = ",".join("?" for _ in idxs)
+                        rows = self._ro_scada_conn.execute(
+                            f'SELECT {", ".join(select_parts)} FROM "{tbl}" WHERE idx IN ({placeholders})',
+                            idxs,
+                        ).fetchall()
+                        row_by_idx = {_int_or_default(r["idx"], 0): r for r in rows}
+                        for idx_val, col in pairs:
+                            r = row_by_idx.get(idx_val)
+                            if r is None:
+                                continue
+                            status_code = _int_or_default(r[f"{col}_cmd_status"], SCDFE_D_CTRL_STATUS_IDLE)
+                            result[(tbl, idx_val, col)] = {
+                                "value": r[col],
+                                "cmd_time": _int_or_default(r[f"{col}_cmd_time"], 0) if r[f"{col}_cmd_time"] is not None else None,
+                                "cmd_status": status_code,
+                                "cmd_status_label": SCDFE_D_CTRL_STATUS_LABELS.get(status_code, str(status_code)),
+                                "cmd_ack_time": _int_or_default(r[f"{col}_cmd_ack_time"], 0) if r[f"{col}_cmd_ack_time"] is not None else None,
+                                "notuse": _int_or_default(r[f"{col}_cmd_notuse"], 0),
+                            }
+                    return result
+                except sqlite3.Error:
+                    if self._ro_scada_conn is not None:
+                        try:
+                            self._ro_scada_conn.close()
+                        except sqlite3.Error:
+                            pass
+                        self._ro_scada_conn = None
+                    if attempt == 1:
+                        return result
         return result
 
     def dispatch_scada_command(
@@ -869,30 +1019,28 @@ class QinlingDataAdapter:
             ext_idx = _int_or_default(ext.get("idx"), -1)
             gen_idx = _int_or_default(ext.get("idx_acgenerator"), -1)
             srow = scada_by_idx.get(("ACStorageGen", ext_idx))
-            if srow is not None and _finite(srow.get("soc")) is not None:
-                soc_val = float(srow["soc"])
-                if soc_val > 1.0:
-                    soc_val = soc_val / 100.0
-                ac_soc_by_gen_idx[gen_idx] = (
-                    soc_val,
-                    srow.get("soc_rtu"),
-                    srow.get("soc_pnt"),
-                )
+            if srow is not None:
+                soc_val = _normalize_soc_ratio(srow.get("soc"), srow.get("soc_unit"))
+                if soc_val is not None:
+                    ac_soc_by_gen_idx[gen_idx] = (
+                        soc_val,
+                        srow.get("soc_rtu"),
+                        srow.get("soc_pnt"),
+                    )
 
         dc_soc_by_gen_idx: Dict[int, Tuple[float, Optional[int], Optional[int]]] = {}
         for ext in self.model_tables.get("DCStorageGen", []):
             ext_idx = _int_or_default(ext.get("idx"), -1)
             gen_idx = _int_or_default(ext.get("idx_dcgenerator"), -1)
             srow = scada_by_idx.get(("DCStorageGen", ext_idx))
-            if srow is not None and _finite(srow.get("soc")) is not None:
-                soc_val = float(srow["soc"])
-                if soc_val > 1.0:
-                    soc_val = soc_val / 100.0
-                dc_soc_by_gen_idx[gen_idx] = (
-                    soc_val,
-                    srow.get("soc_rtu"),
-                    srow.get("soc_pnt"),
-                )
+            if srow is not None:
+                soc_val = _normalize_soc_ratio(srow.get("soc"), srow.get("soc_unit"))
+                if soc_val is not None:
+                    dc_soc_by_gen_idx[gen_idx] = (
+                        soc_val,
+                        srow.get("soc_rtu"),
+                        srow.get("soc_pnt"),
+                    )
 
         # 构造 devices、device_states 与 measurements.scada
         devices: List[Dict[str, Any]] = []
@@ -933,7 +1081,7 @@ class QinlingDataAdapter:
                     "meas_type": meas_type,
                     "value": num,
                     "valid": is_valid,
-                    "quality": 0 if qual is None else int(qual),
+                    "quality": _int_or_default(qual, 0),
                     "unit": unit,
                     "timestamp": ts_str,
                     "rtu_id": rtu_id,
@@ -1174,9 +1322,7 @@ class QinlingDataAdapter:
 
                 elif block == "HydroStorage":
                     if srow is not None:
-                        soc_v = _finite(srow.get("soc"))
-                        if soc_v is not None and soc_v > 1.0:
-                            soc_v = soc_v / 100.0
+                        soc_v = _normalize_soc_ratio(srow.get("soc"), srow.get("soc_unit"))
                         if soc_v is not None:
                             dev_record["soc_curr"] = soc_v
                         add_meas(block, name, "SOC", soc_v, "", srow, "soc")
@@ -1218,32 +1364,33 @@ class QinlingDataAdapter:
             sample_iso = now_iso
 
         minute_of_day = now_dt.hour * 60 + now_dt.minute + now_dt.second / 60.0
-        control_defs = self._build_control_definitions()
-        set_value_rows = [
-            row for row in control_defs if row.get("set_type") not in {"run_stat", "closed_status"}
-        ]
-        run_stat_rows = [
-            row for row in control_defs if row.get("set_type") in {"run_stat", "closed_status"}
-        ]
+        with self._static_lock:
+            control_defs = self._cached_control_defs
+            set_value_rows = self._cached_set_value_rows
+            run_stat_rows = self._cached_run_stat_rows
+            set_types_by_dev = self._cached_set_types_by_dev
+            dev_params_cached = self._cached_device_parameters
+            model_def_cached = self._cached_model_def
+            model_meta_copy = dict(self.model_meta)
+            def_rev = self._definition_revision
+            svg_sig = self._svg_signature
+            svg_ok = bool(self._svg_text)
+            svg_f_str = str(self.svg_file or "")
 
-        # 为每台设备补充可用的 set_types 便于前端与引擎检索
-        set_types_by_dev: Dict[Tuple[str, str], List[str]] = {}
-        for crow in set_value_rows:
-            set_types_by_dev.setdefault(
-                (str(crow["dev_type"]), str(crow["dev_name"])), []
-            ).append(str(crow["set_type"]))
         for dev in devices:
             dev["set_types"] = set_types_by_dev.get(
                 (str(dev["dev_type"]), str(dev["dev_name"])), []
             )
 
+        monotonic_sec = round(max(0.0, time.monotonic() - self._boot_mono), 3)
         snapshot: Dict[str, Any] = {
-            "model": dict(self.model_meta),
+            "model": model_meta_copy,
             "clock": {
                 "time": now_hms,
                 "timestamp": now_iso,
                 "sample_timestamp": sample_iso,
                 "absolute_minute": round(minute_of_day, 4),
+                "absolute_second": monotonic_sec,
                 "minute": int(minute_of_day),
                 "step_minutes": 1.0,
                 "speed": 1.0,
@@ -1254,15 +1401,13 @@ class QinlingDataAdapter:
                 "timestamp": sample_iso,
                 "epoch_ms": latest_ms,
                 "age_seconds": round(age_seconds, 3),
+                "absolute_second": monotonic_sec,
             },
             "devices": devices,
             "device_states": device_states,
-            "device_parameters": {k: [dict(row) for row in v] for k, v in self.model_tables.items()},
+            "device_parameters": dev_params_cached,
             "definitions": {
-                "model": {
-                    k: {"rows": [dict(row) for row in v]}
-                    for k, v in self.model_tables.items()
-                },
+                "model": model_def_cached,
                 "control": {
                     "SetValue": {"rows": set_value_rows},
                     "RunStat": {"rows": run_stat_rows},
@@ -1278,11 +1423,11 @@ class QinlingDataAdapter:
                 "modes": [],
             },
             "static_meta": {
-                "definition_revision": self._definition_revision,
+                "definition_revision": def_rev,
                 "diagram": {
-                    "path": str(self.svg_file or ""),
-                    "signature": self._svg_signature,
-                    "available": bool(self._svg_text),
+                    "path": svg_f_str,
+                    "signature": svg_sig,
+                    "available": svg_ok,
                 },
                 "scada_command": {
                     "channel": "scdfe_d",
