@@ -1,0 +1,1531 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-manual-mode="online">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>中国南极秦岭站交直流混合氢能微电网 AGC 控制系统 · 软件说明书</title>
+    <style>
+      :root,
+      [data-theme="light"] {
+        --bg-page: #f4f7fb;
+        --bg-card: #ffffff;
+        --bg-subtle: #eef3f9;
+        --bg-code: #0f172a;
+        --text-main: #0f172a;
+        --text-sub: #475569;
+        --text-muted: #64748b;
+        --accent: #0284c7;
+        --accent-soft: rgba(2, 132, 199, 0.1);
+        --ok: #0d9488;
+        --ok-soft: rgba(13, 148, 136, 0.1);
+        --warn: #d97706;
+        --warn-soft: rgba(217, 119, 6, 0.11);
+        --danger: #e11d48;
+        --danger-soft: rgba(225, 29, 72, 0.1);
+        --border: #dce5f0;
+        --shadow: 0 8px 28px rgba(15, 23, 42, 0.06);
+      }
+
+      [data-theme="dark"] {
+        --bg-page: #09111f;
+        --bg-card: #101d33;
+        --bg-subtle: #172844;
+        --bg-code: #060b14;
+        --text-main: #ecf6ff;
+        --text-sub: #b4cce3;
+        --text-muted: #82a0be;
+        --accent: #38bdf8;
+        --accent-soft: rgba(56, 189, 248, 0.15);
+        --ok: #34d399;
+        --ok-soft: rgba(52, 211, 153, 0.14);
+        --warn: #fbbf24;
+        --warn-soft: rgba(251, 191, 36, 0.14);
+        --danger: #fb7185;
+        --danger-soft: rgba(251, 113, 133, 0.15);
+        --border: rgba(148, 197, 255, 0.16);
+        --shadow: 0 12px 34px rgba(2, 8, 20, 0.42);
+        color-scheme: dark;
+      }
+
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; }
+      body {
+        margin: 0;
+        font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        font-size: 14.5px;
+        line-height: 1.72;
+        background: var(--bg-page);
+        color: var(--text-main);
+      }
+
+      /* 顶部固定栏 */
+      .doc-header {
+        position: sticky;
+        top: 0;
+        z-index: 60;
+        height: 56px;
+        padding: 0 22px;
+        background: color-mix(in srgb, var(--bg-card) 92%, transparent);
+        backdrop-filter: blur(14px);
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+      }
+
+      .doc-brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .doc-brand-bar {
+        width: 6px;
+        height: 22px;
+        border-radius: 99px;
+        background: linear-gradient(180deg, var(--accent), var(--ok));
+        flex-shrink: 0;
+      }
+
+      .doc-brand h1 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 700;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .doc-badge {
+        padding: 2px 9px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 600;
+        background: var(--accent-soft);
+        color: var(--accent);
+        white-space: nowrap;
+      }
+
+      .doc-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+
+      .doc-search {
+        width: 210px;
+        height: 33px;
+        padding: 0 11px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg-subtle);
+        color: var(--text-main);
+        font-size: 13px;
+        outline: none;
+      }
+      .doc-search:focus { border-color: var(--accent); }
+
+      .doc-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 33px;
+        padding: 0 13px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg-card);
+        color: var(--text-main);
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: border-color 150ms, background 150ms, color 150ms;
+      }
+      .doc-btn:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .doc-btn.is-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+      .doc-btn.is-primary:hover {
+        opacity: 0.92;
+        color: #ffffff;
+      }
+      .doc-btn.is-ok {
+        background: var(--ok);
+        border-color: var(--ok);
+        color: #ffffff;
+      }
+      .doc-btn.is-ok:hover {
+        opacity: 0.92;
+        color: #ffffff;
+      }
+
+      html[data-manual-mode="offline"] .online-only-dl {
+        display: none;
+      }
+      .offline-banner {
+        display: none;
+        font-size: 12px;
+        color: var(--ok);
+        font-weight: 600;
+      }
+      html[data-manual-mode="offline"] .offline-banner {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      /* 主体两栏结构 */
+      .doc-shell {
+        max-width: 1460px;
+        margin: 0 auto;
+        display: grid;
+        grid-template-columns: 272px minmax(0, 1fr);
+        gap: 24px;
+        padding: 22px 22px 64px;
+      }
+
+      .doc-toc {
+        position: sticky;
+        top: 76px;
+        align-self: start;
+        max-height: calc(100vh - 96px);
+        overflow-y: auto;
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 14px 12px;
+        box-shadow: var(--shadow);
+        scrollbar-width: thin;
+      }
+
+      .toc-title {
+        font-size: 12px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--text-muted);
+        padding: 0 8px 8px;
+        border-bottom: 1px solid var(--border);
+        margin-bottom: 8px;
+      }
+
+      .toc-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .toc-list a {
+        display: block;
+        padding: 6px 9px;
+        border-radius: 7px;
+        color: var(--text-sub);
+        text-decoration: none;
+        font-size: 13px;
+        line-height: 1.4;
+        transition: background 140ms, color 140ms;
+      }
+      .toc-list a:hover {
+        background: var(--bg-subtle);
+        color: var(--text-main);
+      }
+      .toc-list a.is-active {
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 600;
+        box-shadow: inset 3px 0 0 var(--accent);
+      }
+      .toc-list .toc-sub {
+        padding-left: 20px;
+        font-size: 12.2px;
+        color: var(--text-muted);
+      }
+
+      /* 正文卡片流 */
+      .doc-main {
+        display: flex;
+        flex-direction: column;
+        gap: 22px;
+        min-width: 0;
+      }
+
+      .hero-card {
+        background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 11%, var(--bg-card)), color-mix(in srgb, var(--ok) 8%, var(--bg-card)));
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 28px 32px;
+        box-shadow: var(--shadow);
+      }
+
+      .hero-card h2 {
+        margin: 0 0 10px;
+        font-size: 26px;
+        line-height: 1.3;
+      }
+
+      .hero-lead {
+        margin: 0 0 18px;
+        color: var(--text-sub);
+        font-size: 15px;
+        max-width: 920px;
+      }
+
+      .hero-meta-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+      }
+
+      .hero-stat {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: 11px;
+        padding: 11px 14px;
+      }
+      .hero-stat span {
+        display: block;
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+      .hero-stat strong {
+        font-size: 17px;
+        color: var(--text-main);
+      }
+
+      .chapter-card {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 26px 30px;
+        box-shadow: var(--shadow);
+        scroll-margin-top: 72px;
+      }
+
+      .chapter-card h2 {
+        margin: 0 0 14px;
+        padding-bottom: 10px;
+        border-bottom: 2px solid var(--bg-subtle);
+        font-size: 21px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .ch-num {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 2px 10px;
+        border-radius: 8px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-size: 13px;
+        font-weight: 700;
+        font-family: "JetBrains Mono", Consolas, monospace;
+      }
+
+      .chapter-card h3 {
+        margin: 22px 0 9px;
+        font-size: 16.5px;
+        color: var(--text-main);
+        scroll-margin-top: 74px;
+      }
+
+      .chapter-card p {
+        margin: 0 0 11px;
+        color: var(--text-sub);
+      }
+
+      .chapter-card ul,
+      .chapter-card ol {
+        margin: 0 0 14px;
+        padding-left: 21px;
+        color: var(--text-sub);
+      }
+      .chapter-card li { margin-bottom: 6px; }
+      .chapter-card li strong { color: var(--text-main); }
+
+      code {
+        font-family: "JetBrains Mono", Consolas, monospace;
+        font-size: 0.9em;
+        padding: 2px 6px;
+        border-radius: 5px;
+        background: var(--bg-subtle);
+        color: var(--accent);
+      }
+
+      pre {
+        background: var(--bg-code);
+        color: #e2e8f0;
+        padding: 14px 16px;
+        border-radius: 10px;
+        overflow-x: auto;
+        font-size: 13px;
+        line-height: 1.55;
+        margin: 10px 0 16px;
+      }
+      pre code {
+        background: transparent;
+        color: inherit;
+        padding: 0;
+      }
+
+      /* 提示框 */
+      .callout {
+        padding: 12px 16px;
+        border-radius: 10px;
+        margin: 14px 0;
+        border-left: 4px solid var(--accent);
+        background: var(--accent-soft);
+        color: var(--text-main);
+        font-size: 13.8px;
+      }
+      .callout.is-warn {
+        border-left-color: var(--warn);
+        background: var(--warn-soft);
+      }
+      .callout.is-danger {
+        border-left-color: var(--danger);
+        background: var(--danger-soft);
+      }
+      .callout.is-ok {
+        border-left-color: var(--ok);
+        background: var(--ok-soft);
+      }
+      .callout strong { display: inline-block; margin-right: 4px; }
+
+      /* 截图与分步教学卡片 */
+      figure.doc-shot {
+        margin: 16px 0 20px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        overflow: hidden;
+        background: var(--bg-subtle);
+      }
+      figure.doc-shot img {
+        display: block;
+        width: 100%;
+        height: auto;
+        cursor: zoom-in;
+      }
+      figure.doc-shot figcaption {
+        padding: 9px 14px;
+        font-size: 12.8px;
+        color: var(--text-muted);
+        background: var(--bg-card);
+        border-top: 1px solid var(--border);
+      }
+
+      .shot-grid-2 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
+      .shot-grid-2 figure.doc-shot { margin: 8px 0 14px; }
+
+      .tutorial-box {
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 20px 22px;
+        margin: 20px 0;
+        background: color-mix(in srgb, var(--bg-subtle) 42%, var(--bg-card));
+        scroll-margin-top: 76px;
+      }
+
+      .tutorial-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 10px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--border);
+      }
+      .tutorial-head h3 {
+        margin: 0;
+        font-size: 17.5px;
+      }
+      .tut-tag {
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        background: var(--ok-soft);
+        color: var(--ok);
+        white-space: nowrap;
+      }
+
+      .step-card {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: 11px;
+        padding: 14px 16px;
+        margin: 14px 0;
+      }
+      .step-title {
+        font-weight: 700;
+        font-size: 14.8px;
+        color: var(--text-main);
+        margin-bottom: 6px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .step-pill {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 1px 9px;
+        border-radius: 999px;
+        background: #ff4d4f;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 700;
+      }
+      .step-card figure.doc-shot { margin: 10px 0 2px; }
+
+      /* 表格 */
+      .doc-table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 12px 0 18px;
+        font-size: 13.5px;
+      }
+      .doc-table th,
+      .doc-table td {
+        padding: 9px 12px;
+        border: 1px solid var(--border);
+        text-align: left;
+        vertical-align: middle;
+      }
+      .doc-table th {
+        background: var(--bg-subtle);
+        color: var(--text-main);
+        font-weight: 600;
+      }
+      .doc-table td { color: var(--text-sub); }
+
+      .feature-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+        margin: 12px 0 16px;
+      }
+      .feature-item {
+        border: 1px solid var(--border);
+        border-radius: 11px;
+        padding: 13px 15px;
+        background: var(--bg-subtle);
+      }
+      .feature-item strong {
+        display: block;
+        color: var(--text-main);
+        margin-bottom: 4px;
+        font-size: 14.5px;
+      }
+      .feature-item span {
+        color: var(--text-sub);
+        font-size: 13.5px;
+      }
+
+      /* 图片放大灯箱 */
+      .lightbox {
+        position: fixed;
+        inset: 0;
+        z-index: 200;
+        background: rgba(5, 10, 20, 0.88);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        cursor: zoom-out;
+      }
+      .lightbox[hidden] { display: none !important; }
+      .lightbox img {
+        max-width: 96vw;
+        max-height: 86vh;
+        border-radius: 10px;
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
+      }
+      .lightbox p {
+        color: #e2e8f0;
+        margin: 10px 0 0;
+        font-size: 13.5px;
+      }
+
+      @media (max-width: 1080px) {
+        .doc-shell { grid-template-columns: 1fr; }
+        .doc-toc { position: static; max-height: none; }
+        .hero-meta-grid, .feature-grid, .shot-grid-2 { grid-template-columns: 1fr; }
+      }
+
+      /* PDF 导出与打印优化 */
+      @media print {
+        body { background: #ffffff !important; color: #0f172a !important; font-size: 11.5pt; }
+        .doc-header, .doc-toc, .lightbox { display: none !important; }
+        .doc-shell { display: block; max-width: 100%; padding: 0; margin: 0; }
+        .hero-card, .chapter-card {
+          box-shadow: none !important;
+          border: 1px solid #cbd5e1 !important;
+          margin-bottom: 14pt;
+          padding: 16pt 18pt;
+        }
+        .chapter-card { page-break-before: always; break-before: page; }
+        #ch1 { page-break-before: auto; break-before: auto; }
+        h2, h3, .step-title { page-break-after: avoid; break-after: avoid; }
+        figure.doc-shot, .step-card, .callout, .feature-item, tr {
+          page-break-inside: avoid;
+          break-inside: avoid;
+        }
+        .shot-grid-2 { grid-template-columns: 1fr 1fr; }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="doc-header">
+      <div class="doc-brand">
+        <span class="doc-brand-bar"></span>
+        <h1>秦岭微电网 AGC 控制系统 · 软件使用说明书</h1>
+        <span class="doc-badge">v2.0 实机图文版</span>
+      </div>
+      <div class="doc-actions">
+        <input id="docSearchInput" class="doc-search" type="search" placeholder="搜索章节或功能关键字..." />
+        <button id="docThemeBtn" class="doc-btn" type="button" title="切换深色/浅色阅读模式">🌓 护眼切换</button>
+        <a class="doc-btn online-only-dl" href="/">↩ 返回控制台</a>
+        <a class="doc-btn is-ok online-only-dl" href="/api/manual/download?format=html">⬇ 下载 HTML 离线版</a>
+        <a class="doc-btn is-primary online-only-dl" href="/api/manual/download?format=pdf">⬇ 下载 PDF 版</a>
+        <span class="offline-banner">✓ 当前为单文件离线完整版（可按 Ctrl+P 另存为 PDF）</span>
+      </div>
+    </header>
+
+    <div class="doc-shell">
+      <aside class="doc-toc" aria-label="目录导航">
+        <div class="toc-title">说明书章节目录</div>
+        <ul class="toc-list" id="tocList">
+          <li><a href="#ch1">第 1 章 项目背景、设计目的与特征</a></li>
+          <li><a href="#ch2">第 2 章 系统组成与快速启动</a></li>
+          <li><a href="#ch3">第 3 章 顶栏、侧边栏与外观语言</a></li>
+          <li><a href="#ch4">第 4 章 大屏主画面（指挥投屏）</a></li>
+          <li><a href="#ch5">第 5 章 主页总览（日常监盘）</a></li>
+          <li><a href="#ch6">第 6 章 AGC 控制决策与参数整定</a></li>
+          <li><a href="#ch7">第 7 章 设备配置与 96 点计划曲线</a></li>
+          <li><a href="#ch8">第 8 章 一次接线图交互操控</a></li>
+          <li><a href="#ch9">第 9 章 电网模型浏览器</a></li>
+          <li><a href="#ch10">第 10 章 实时量测监控与查障</a></li>
+          <li><a href="#ch11">第 11 章 四遥指令台账与人工操作</a></li>
+          <li><a href="#ch12">第 12 章 曲线查询与跟踪审计</a></li>
+          <li><a href="#ch13">第 13 章 运行日志与系统参数</a></li>
+          <li><a href="#ch14">第 14 章 分步实战示例教学 (8 例)</a></li>
+          <li><a class="toc-sub" href="#tut1">示例 1：接班试算与投闭环</a></li>
+          <li><a class="toc-sub" href="#tut2">示例 2：暴风雪大风切出推演</a></li>
+          <li><a class="toc-sub" href="#tut3">示例 3：96 点曲线跟踪投运</a></li>
+          <li><a class="toc-sub" href="#tut4">示例 4：SOC 降额与策略预演</a></li>
+          <li><a class="toc-sub" href="#tut5">示例 5：接线图点选设备遥调</a></li>
+          <li><a class="toc-sub" href="#tut6">示例 6：控制指令人工遥控</a></li>
+          <li><a class="toc-sub" href="#tut7">示例 7：单机偏差审计与回放</a></li>
+          <li><a class="toc-sub" href="#tut8">示例 8：方案备份与历史瘦身</a></li>
+          <li><a href="#ch15">第 15 章 常见问题排查与接口表</a></li>
+          <li><a href="#ch16">第 16 章 项目总结</a></li>
+        </ul>
+      </aside>
+
+      <main class="doc-main" id="docMain">
+        <section class="hero-card">
+          <h2>中国南极秦岭站交直流混合氢能微电网 AGC 控制系统</h2>
+          <p class="hero-lead">
+            本手册面向秦岭站微电网运行值班员、现场调试工程师与系统维护人员编写。全篇以真实运行的系统界面为准，详细说明每一个页面的功能用途、参数含义、安全边界，并通过 8 个分步实操案例手把手演示日常监盘、极端天气推演、计划曲线录入与故障排查方法。点击文中任意截图均可放大查看细节。
+          </p>
+          <div class="hero-meta-grid">
+            <div class="hero-stat"><span>微电网母线架构</span><strong>DC 750V + AC 380V</strong></div>
+            <div class="hero-stat"><span>纳入调控设备规模</span><strong>29 台多能受控机组</strong></div>
+            <div class="hero-stat"><span>耦合能源品种</span><strong>风 · 光 · 储 · 氢 · 柴</strong></div>
+            <div class="hero-stat"><span>实机配图与实战案例</span><strong>44 张截图 · 8 个案例</strong></div>
+          </div>
+        </section>
+
+        <!-- ==================== 第 1 章 ==================== -->
+        <section class="chapter-card" id="ch1">
+          <h2><span class="ch-num">01</span> 第 1 章 项目背景、设计目的与产品特征</h2>
+
+          <h3>1.1 项目背景：为什么南极秦岭站需要专门的微电网 AGC？</h3>
+          <p>
+            中国南极秦岭站位于罗斯海恩克斯堡岛，是一座常年运行的极地科考站。和国内挂在大电网上的普通园区不同，秦岭站的供电系统是一座<strong>彻底孤立、没有任何外部电网兜底的极端环境孤岛微电网</strong>，现场运行面临四个非常现实的难题：
+          </p>
+          <ul>
+            <li><strong>风和光变化太剧烈：</strong>恩克斯堡岛是著名的“下降风”走廊，风速可能在十几分钟内从微风猛增到 <code>35 m/s</code> 以上的飓风，触发风机大风切出停机，几百千瓦风电瞬间归零；同时每年有漫长的极昼与极夜交替，极夜期间光伏连续数月为零。</li>
+            <li><strong>一滴柴油都极其金贵：</strong>站区发电燃油全靠破冰船跨越上万海里一年补给一次，运输代价高昂，而且极地环保对碳排放要求极严，必须把每一度能发的风电、光电尽量吃干榨尽。</li>
+            <li><strong>供电安全是一条红线：</strong>零下三四十度的极寒环境下，站内生命维持、供暖伴热、通信与科研负荷一刻都不能断电。既要压减柴油消耗，又绝对不能因为盲目停柴发或把电池放空而引发全站失压。</li>
+            <li><strong>设备种类多、交直流与氢电耦合复杂：</strong>站内同时运行着 <code>750V</code> 直流母线与 <code>380V</code> 交流母线，挂接了直流风电、交流风电、直流光伏、交流光伏、跟网/构网储能、柴油发电机组、双向 DC/AC 变流器，以及用于跨日长时储能的“碱性电解槽制氢 — 储氢罐 — 质子交换膜燃料电池”氢能闭环，受控目标多达 <strong>29 台</strong>。</li>
+          </ul>
+
+          <h3>1.2 设计目的：这套软件替现场解决什么问题？</h3>
+          <p>
+            如果靠人工盯表去算这 29 台设备下一分钟该发多少电，值班员既算不过来，也来不及逐台发令。设计本套 AGC（自动发电控制）系统的目的非常明确，就是替值班员干好四件事：
+          </p>
+          <ol>
+            <li><strong>自动算平交直流母线功率账：</strong>每几秒钟自动读取全站 500 多个 SCADA 实时测点，结合双向变流器能力，统筹分配交、直流两侧电源出力，保证源荷实时平衡。</li>
+            <li><strong>优先用绿电，同时守住设备安全底线：</strong>风光富余时优先给电化学储能充电、启动电解槽制氢，实在吃不下才有序弃风弃光；风光不足时优先让储能放电、燃料电池顶上，同时严守<strong>柴油机最低负载率下限</strong>（防止长期低负载积碳闷车）和<strong>电池 SOC 安全区间</strong>（防止过充过放）。</li>
+            <li><strong>给运行人员留足安全缓冲：</strong>提供“先开环看结果、再预演验参数、最后闭环真下发”的分级操作机制，绝不搞黑盒盲发；通道异常或遇险时能自动退回开环或一键紧急停控。</li>
+            <li><strong>把每一次动作都记清楚、查得明：</strong>每一拍为什么弃光、为什么拉高柴发、哪台设备没跟上指令，全部留存台账与曲线，方便交接班复盘和现场排障。</li>
+          </ol>
+
+          <h3>1.3 产品核心特征</h3>
+          <div class="feature-grid">
+            <div class="feature-item">
+              <strong>1. 真数据直连，不造假数</strong>
+              <span>直接挂载现场 SQLite 模型库（<code>devices.db</code>）与 SCADA 实时四遥库（<code>scdfe_d.db</code>），测点断联、帧超时、无历史数据均如实告警提示，绝不编造虚假平滑曲线误导值班。</span>
+            </div>
+            <div class="feature-item">
+              <strong>2. 交直流 + 氢能全链路协同求解</strong>
+              <span>内置面向孤岛微电网的多目标协调优化算法，同时处理风、光、跟网/构网储能、柴发、双向变流器及电制氢/燃料电池的步长爬坡与折线降额约束。</span>
+            </div>
+            <div class="feature-item">
+              <strong>3. 开环 / 预演 / 闭环三道安全门</strong>
+              <span>支持“开环只算不发”、“策略预演纯内存试算”与“闭环自动下发 YT/YK”，顶栏常驻红色「紧急停控」按钮，四遥回执连续超时可自动退回开环保护。</span>
+            </div>
+            <div class="feature-item">
+              <strong>4. 单机三态灵活投退与 96 点计划跟踪</strong>
+              <span>全站 29 台受控设备每一台都能单独设为「闭环（听算法调度）」、「跟踪（按 96 点计划曲线走）」或「开环（人工接管检修）」，互不干扰。</span>
+            </div>
+            <div class="feature-item">
+              <strong>5. 南极极端气象折算与沙盘推演</strong>
+              <span>内置极地下降大风切出、低温电池倍率折算、叶片覆冰降额及供暖负荷联动模型，支持一键载入暴风雪/极夜严寒等预设工况做反事故演练。</span>
+            </div>
+            <div class="feature-item">
+              <strong>6. 单屏高密度界面、三语与 16 套护眼主题</strong>
+              <span>一屏看全拓扑、裕度与曲线，无需上下反复翻页；内置简体中文、英文、俄文实时切换及 16 套深色/浅色主题，适应科考站 24 小时轮班值守。</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 第 2 章 ==================== -->
+        <section class="chapter-card" id="ch2">
+          <h2><span class="ch-num">02</span> 第 2 章 系统组成、数据底座与快速启动</h2>
+
+          <h3>2.1 三个核心数据文件各管什么？</h3>
+          <p>系统采用轻量可靠的本地文件型数据库架构，无需部署笨重的外部数据库服务，三个库职责分明：</p>
+          <table class="doc-table">
+            <thead>
+              <tr><th>库 / 文件名称</th><th>读写权限</th><th>作用说明（大白话解释）</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>devices.db</code></td>
+                <td>只读</td>
+                <td><strong>电网静态户口本：</strong>存放全站母线、风机、光伏、储能、柴发、变流器、制氢机、负荷的台账、额定容量以及测点映射关系。</td>
+              </tr>
+              <tr>
+                <td><code>scdfe_d.db</code></td>
+                <td>读遥测 / 写指令</td>
+                <td><strong>SCADA 实时交换站：</strong>AGC 从这里读取最新遥测（YC）与遥信（YX），在闭环或人工操作时把遥调（YT）和遥控（YK）指令写进下发表并核对回执。</td>
+              </tr>
+              <tr>
+                <td><code>agc.db</code></td>
+                <td>读写</td>
+                <td><strong>AGC 自己的记忆库：</strong>保存你整定的控制参数、储能降额曲线、29 台设备的三态配置、96 点计划曲线、历史每一拍策略结果、趋势采样点与运行日志。</td>
+              </tr>
+              <tr>
+                <td><code>qinling.svg</code></td>
+                <td>只读</td>
+                <td><strong>一次电气接线底图：</strong>供「接线图」页面加载展示，并在对应设备图元上叠加实时潮流箭头与遥测数值。</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h3>2.2 启动服务与打开界面</h3>
+          <p>在项目根目录下直接运行启动脚本，默认监听本机 <code>8765</code> 端口：</p>
+          <pre><code>python -X utf8 run_agc.py</code></pre>
+          <p>看到终端打印 <code>[AGC Web] 服务已启动: http://127.0.0.1:8765/</code> 后，用 Chrome 或 Edge 浏览器打开以下地址即可：</p>
+          <ul>
+            <li><strong>标准控制台入口：</strong><code>http://127.0.0.1:8765/</code>（包含全部 10 个工作页面）</li>
+            <li><strong>大屏投屏直达入口：</strong><code>http://127.0.0.1:8765/screen</code>（自动隐藏多余外框进入沉浸式大屏态势模式）</li>
+            <li><strong>本软件说明书地址：</strong><code>http://127.0.0.1:8765/manual</code>（支持随时在线查阅或下载独立 HTML / PDF 文件）</li>
+          </ul>
+        </section>
+
+        <!-- ==================== 第 3 章 ==================== -->
+        <section class="chapter-card" id="ch3">
+          <h2><span class="ch-num">03</span> 第 3 章 顶部状态栏、左侧导航栏与外观语言</h2>
+
+          <h3>3.1 顶部全局状态与安全操作栏</h3>
+          <p>无论你切到哪个功能页，最上面这一条顶栏始终固定不动，方便随时看状态、做应急处置：</p>
+          <ul>
+            <li><strong>左上角连接指示灯：</strong>绿点代表 SCADA 实时库读取正常（显示 <code>在线 · qinling</code>）；一旦实时库报错或断联，会立即变红报警。</li>
+            <li><strong>中央四联状态胶囊：</strong>依次显示当前环路模式（<code>开环</code> 蓝标 / <code>闭环</code> 橙标）、自动循环状态（<code>运行中</code> / <code>已停止</code>）、最新策略周期号（如 <code>#2831</code>）以及系统/仿真时钟。</li>
+            <li><strong>右侧常驻操作区：</strong>
+              <ul>
+                <li><strong>全屏：</strong>一键把浏览器切入全屏投屏模式（再点一次退出全屏）。</li>
+                <li><strong>说明书：</strong>随时在新标签页打开本图文手册。</li>
+                <li><strong>紧急停控（红色按钮）：</strong>全站最高优先级安全开关。任何时候只要发现现场工况不对劲，点它确认后，系统会<strong>立刻停止自动循环，并强制退回开环模式</strong>，瞬间切断一切自动指令下发。</li>
+                <li><strong>偏好与设置（齿轮图标）：</strong>整合了「中文 / EN / RU」三语切换、16 套深浅主题色卡、说明书 HTML/PDF 下载以及「后台与系统运行参数」入口。</li>
+              </ul>
+            </li>
+          </ul>
+          <figure class="doc-shot">
+            <img src="/manual/assets/02-topbar-and-prefs.jpg" alt="顶栏状态带与右上角偏好设置菜单" loading="lazy" />
+            <figcaption>图 3-1 顶部全局状态栏与右上角「偏好与设置」弹出面板（含三语切换、16 套主题色卡及说明书 HTML/PDF 下载入口）</figcaption>
+          </figure>
+
+          <h3>3.2 高质感左侧导航栏（支持悬浮 / 内嵌 / 56px 图标轨 / 拖拽调宽与排序）</h3>
+          <p>系统共有 10 个业务页面，按工作职责归纳为 <strong>全景态势</strong>、<strong>协调控制</strong>、<strong>模型与监测</strong> 三个手风琴分组，并支持六种顺手的交互方式：</p>
+          <ol>
+            <li><strong>悬浮 vs 内嵌双模式：</strong>默认是「悬浮」模式——平时侧栏自动收在屏幕最左边，把 100% 宽度让给图表，鼠标移到屏幕左边缘（或点左上角图标）即刻滑出；如果你在宽屏显示器上喜欢左边一直摆着菜单，点底部的「内嵌」即可常驻并排显示。</li>
+            <li><strong>56px 紧凑图标轨与防裁切浮出菜单：</strong>在内嵌模式下点底部的「收起为图标轨」，侧栏会收窄成仅 <code>56px</code> 宽的三个分组图标；鼠标移到任意分组图标上，右侧会自动浮出完整子菜单（Flyout），既省地方又能一键切页。</li>
+            <li><strong>右缘拖拽调宽与双击复位：</strong>把鼠标移到展开态侧栏的右边框上，会出现一条亮色竖线，按住左右拖动可在 <code>172px ~ 320px</code> 之间自由调宽；<strong>双击右边框</strong>立即恢复默认宽度 <code>208px</code>。</li>
+            <li><strong>自定义拖拽排序：</strong>鼠标悬停在任意菜单项右侧会出现 <code>⋮⋮</code> 握把，按住上下拖动（或选中后按 <code>Alt + ↑ / ↓</code>）就能把你最常用的页面排到前面，刷新浏览器也会自动记住你的顺序。</li>
+          </ol>
+          <div class="shot-grid-2">
+            <figure class="doc-shot">
+              <img src="/manual/assets/03-sidebar-expanded.jpg" alt="左侧导航栏内嵌展开态" loading="lazy" />
+              <figcaption>图 3-2 侧边栏内嵌展开态：三组手风琴、滑动指示条与底部模式切换</figcaption>
+            </figure>
+            <figure class="doc-shot">
+              <img src="/manual/assets/04-sidebar-rail-flyout.jpg" alt="左侧导航栏56px图标轨与浮出子菜单" loading="lazy" />
+              <figcaption>图 3-3 侧边栏收窄为 56px 图标轨后，悬停分组图标自动弹出右侧子菜单</figcaption>
+            </figure>
+          </div>
+
+          <h3>3.3 16 套日夜主题与中英俄三语适配</h3>
+          <p>
+            夜间监控室光线暗时推荐使用默认的「极光星穹」或「精密暗黑」等深色主题，不刺眼；白天写报告、截论文图或现场强光环境下，可在右上角偏好菜单一键切换为「云雾青瓷」、「北欧冰晶」、「工程蓝图」等浅色主题，所有折线图、拓扑图和表格都会同步切换配色。
+          </p>
+          <figure class="doc-shot">
+            <img src="/manual/assets/05-theme-light-mist.jpg" alt="浅色主题云雾青瓷全屏效果" loading="lazy" />
+            <figcaption>图 3-4 切换为浅色主题「云雾青瓷」后的主页效果（图表网格、拓扑卡片与状态色自动适配浅底高对比度）</figcaption>
+          </figure>
+        </section>
+
+        <!-- ==================== 第 4 章 ==================== -->
+        <section class="chapter-card" id="ch4">
+          <h2><span class="ch-num">04</span> 第 4 章 大屏主画面（态势指挥与极地气象沙盘）</h2>
+          <p>
+            「大屏主画面」是打开系统看到的第一个页面（也可以通过 <code>/screen</code> 直接全屏投到值班室大电视上）。它把全站最关键的电源能力、安全裕度、南极气象折算和实时决策浓缩在一张屏里：
+          </p>
+          <ul>
+            <li><strong>顶部 8 项核心指标条：</strong>一眼看清当前总负荷、绿电出力、绿电消纳率、绿电占负荷比、柴发功率、储能总功率、储氢罐压力及本拍调控指令回执数。</li>
+            <li><strong>左上 · 南极气象与源荷耦合舱：</strong>默认显示 <code>SCADA 实测</code> 气象；同时这也是一个<strong>反事故演练沙盘</strong>——你可以从下拉框选择「极昼下降大风」、「下降暴风雪（≥35m/s 切出）」、「极夜静风严寒」、「冻雾覆冰降额」等典型南极极端天气（或手动改风速、光照、气温、覆冰率），点「应用并计算」，系统会立即算出风电/光伏折算后的最大可发能力与低温电池限额，并重算一拍全站调度方案。点「复位」即可退回真实 SCADA 遥测。</li>
+            <li><strong>左下 · 受控资源包络与安全裕度：</strong>按 9 大类设备列出当前出力在允许上下限（<code>Pmin ~ Pmax</code>）中的位置，并用 4 条带绿色安全区间的标尺监控交/直流储能 SOC、柴发安全带与储氢罐压力。</li>
+            <li><strong>中上 · 交直流与氢能调控态势主图：</strong>中心圆盘实时显示 AGC 求解状态，两侧节点同时对比<strong>当前出力</strong>与<strong>本拍目标值（含 Δ 增减量）</strong>，点击任意设备卡片可直接跳转到「AGC 控制」对应分类表。</li>
+            <li><strong>中下 & 右栏：</strong>中下为多源功率与 SOC 双轴追踪折线（支持 <code>15min / 1h / 6h</code> 切换）；右上按调节幅度从大到小排列本周期出力变化最大的机组；右下滚动播报最新一拍调控决策理由。</li>
+          </ul>
+          <figure class="doc-shot">
+            <img src="/manual/assets/01-wallboard-main.jpg" alt="大屏主画面全景" loading="lazy" />
+            <figcaption>图 4-1 大屏主画面：集成了极地气象耦合沙盘、资源可调包络、交直流氢能态势主图、双轴趋势与指令排行</figcaption>
+          </figure>
+        </section>
+
+        <!-- ==================== 第 5 章 ==================== -->
+        <section class="chapter-card" id="ch5">
+          <h2><span class="ch-num">05</span> 第 5 章 主页总览（左中右对称日常监盘页）</h2>
+          <p>
+            如果说大屏页偏重宏观态势与气象推演，「主页」则是日常值班盯盘最清爽的标准工作台，采用<strong>单行 8 格顶栏 + 左中右对称三栏 + 底部三标签面板</strong>布局，且面板之间的分隔线均可拖动调整宽高或一键折叠：
+          </p>
+          <ul>
+            <li><strong>顶栏单行 8 栏（电功率 + 气象同排）：</strong>左边 5 栏是全站总负荷、新能源出力、绿电占比、储能总功率、柴发总功率；右边 3 栏直接展示秦岭站实时<strong>风速（m/s）、辐照度（W/m²）、气温（°C）</strong>，大字并排，风速一变马上就能跟新能源出力对上号。</li>
+            <li><strong>左栏 · 直流与氢能指标（5 张卡片）：</strong>依次监控 <code>直流源荷平衡</code>（发电 vs 负荷双进度条）、<code>直流风光消纳</code>（当前/最大可发与弃电量）、<code>直流储能裕度</code>（带绿色安全区间的 SOC 条）、<code>氢电耦合回路</code>（制氢/燃电净功率、净氢流量与储氢压力）以及 <code>全站储能与孤岛状态</code>（含闭环/跟踪/开环台数统计）。</li>
+            <li><strong>中栏 · 交直流与氢能全景潮流图：</strong>清晰画出左侧 <code>DC 750V</code> 母线 4 类设备、中间双向变流器与“电制氢 → 储氢罐 → 燃料电池”闭环、右侧 <code>AC 380V</code> 母线 5 类设备的实时功率流向。虚线流动方向代表真实潮流方向，流动快慢与粗细随功率大小动态变化；右上角提供快捷「单次计算」与「进入控制」按钮。</li>
+            <li><strong>右栏 · 交流与运行指标（5 张镜像卡片）：</strong>与左栏 1:1 水平对齐，依次展示 <code>交流源荷平衡</code>、<code>交流电源结构</code>（风/光/储/柴四色占比条）、<code>交流储能裕度</code>、<code>柴发负载保护</code>（带黄色最低负载护栏刻度线，低于下限自动变橙色告警）以及 <code>极地折算与四遥通道</code>（展示 YT/YK 测点数与待确认回执数）。<strong>左、中、右所有指标卡与拓扑节点均支持鼠标点击直接下钻跳转到对应详情页。</strong></li>
+            <li><strong>底部全宽三标签面板：</strong>整合了「最新控制决策摘要」（用大白话逐条解释本拍新能源、柴发、储能、氢能为什么这么调）、「本周期变动指令」（只列本拍需要动作的指令表）和「源荷储实时协同趋势」（全宽双轴折线图）。</li>
+          </ul>
+          <figure class="doc-shot">
+            <img src="/manual/assets/06-overview-three-col.jpg" alt="主页左中右对称三栏全景" loading="lazy" />
+            <figcaption>图 5-1 主页全景：顶栏 8 项电/气指标单行排布，左右各 5 张对称裕度卡，中间为高可读交直流与氢能动态潮流图</figcaption>
+          </figure>
+          <figure class="doc-shot">
+            <img src="/manual/assets/07-overview-cmd-and-trend.jpg" alt="主页底部切换至源荷储实时协同趋势曲线" loading="lazy" />
+            <figcaption>图 5-2 点击主页底部分页标签「源荷储实时协同趋势」，即可在全宽画布查看负荷、绿电、柴发与 SOC 协同曲线</figcaption>
+          </figure>
+        </section>
+
+        <!-- ==================== 第 6 章 ==================== -->
+        <section class="chapter-card" id="ch6">
+          <h2><span class="ch-num">06</span> 第 6 章 AGC 控制决策工作台（核心调度与参数整定）</h2>
+
+          <h3>6.1 搞懂四个核心动作：启动自动、单次计算、策略预演、开/闭环</h3>
+          <p>进入「AGC 控制」页面，左上角「运行控制」面板是整个算法引擎的总控台，操作前请务必分清这几个按钮的区别：</p>
+          <table class="doc-table">
+            <thead>
+              <tr><th>控件 / 模式</th><th>后台实际行为</th><th>什么时候用它？</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>开环（Open Loop）</strong></td>
+                <td>算法照常读取遥测、算出每台设备的最优目标值并写入 <code>agc.db</code> 历史表，但<strong>绝不往 SCADA 下发任何遥控/遥调指令</strong>。</td>
+                <td>日常监盘观察、刚修改完参数做验证、或现场需要人工接管调度时。</td>
+              </tr>
+              <tr>
+                <td><strong>闭环（Closed Loop）</strong></td>
+                <td>算法每算完一拍，立即将超出死区的变动指令真实写入 SCADA 四遥通道驱动设备调节，并追踪回执（Ack）。</td>
+                <td>确认算法输出平稳合理、受控设备状态核对无误后，正式投入自动运行。</td>
+              </tr>
+              <tr>
+                <td><strong>启动实时控制</strong></td>
+                <td>开启后台定时循环线程，按设定的「控制周期（默认 5 秒）」自动一拍接一拍连续计算。</td>
+                <td>正常连续值班运行（在开环或闭环下均可启动定时循环）。</td>
+              </tr>
+              <tr>
+                <td><strong>单次计算</strong></td>
+                <td>人工触发立即算一拍（生成新周期号并记录日志）；若当前处于闭环模式，这一拍也会真实下发。</td>
+                <td>接班首次试算、手动改完风光仿真条件后想立刻看新一拍结果时。</td>
+              </tr>
+              <tr>
+                <td><strong>策略预演</strong></td>
+                <td><strong>纯内存沙盘推演：</strong>不涨周期号、不写历史数据库、更不下发任何四遥指令，只在界面表格里给你展示“如果现在算一拍会怎么分”。</td>
+                <td>想试探新参数或当前工况下的分配结果，要求 <strong>100% 零痕迹、零风险</strong> 时。</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <figure class="doc-shot">
+            <img src="/manual/assets/08-agc-control-main.jpg" alt="AGC控制决策核心工作台" loading="lazy" />
+            <figcaption>图 6-1 AGC 控制决策工作台：左上运行控制舱、右上 10 分类指令明细表（支持仅看变动与历史周期回放）、下方综合趋势与控制日志</figcaption>
+          </figure>
+
+          <h3>6.2 控制参数整定弹窗（3 套预设 + 4 组精细参数）</h3>
+          <p>点击运行控制面板里的「控制参数」，会弹出四标签参数整定窗口。顶部下拉框内置了三套常用预设模板：</p>
+          <ul>
+            <li><strong>标准均衡（默认）：</strong>兼顾绿电消纳、储能寿命与柴发平稳运行，适合绝大多数日常天气。</li>
+            <li><strong>新能源优先消纳：</strong>放宽绿电与变流器单步调节步长，提高弃电惩罚权重，极昼大风强光期抢发绿电时选用。</li>
+            <li><strong>保守安全护栏：</strong>收窄步长、抬高柴发与构网储能安全裕度、收紧 SOC 保护带，适合暴风雪或极夜高风险保供期。</li>
+          </ul>
+          <p>如果你手工修改了任意一项数值，预设会自动切为「自定义」。四个参数分页的关键含义如下：</p>
+          <ul>
+            <li><strong>运行与步长：</strong><code>控制周期 (s)</code> 决定自动循环几秒算一次；各设备 <code>单步调节率 (%)</code> 限制单拍最大加减载幅度，防止功率猛增猛减冲击母线频率与电压。</li>
+            <li><strong>储能与安全保护：</strong><code>SOC 下限 / 上限 (%)</code> 划定允许正常充放电的区间（默认 <code>20% ~ 90%</code>）；<code>柴油机安全裕度</code> 决定柴发最低保护负载线，防止轻载积碳。</li>
+            <li><strong>氢能控制：</strong><code>氢能闭环</code> 开关决定是否让电解槽与燃料电池参与自动联动；<code>电制氢启动 SOC</code> 保证只有电化学电池先吃饱（如 SOC 高于 75%）才开启大功率制氢，<code>燃电启动 SOC</code> 保证电池快见底时燃料电池及时发电补能。</li>
+            <li><strong>优化器参数：</strong>调整弃风弃光惩罚权重、柴油发电成本权重以及 SLSQP / 协调求解器的功率平衡容差。</li>
+          </ul>
+          <figure class="doc-shot">
+            <img src="/manual/assets/09-agc-params-dialog.jpg" alt="AGC控制参数整定弹窗" loading="lazy" />
+            <figcaption>图 6-2 控制参数整定弹窗：顶部支持一键载入预设模板，下方按运行步长、储能保护、氢能、优化器四组清晰分栏</figcaption>
+          </figure>
+
+          <h3>6.3 储能 SOC 充放电降额曲线编辑器</h3>
+          <p>
+            锂电池在接近满电（高 SOC）时不能大电流猛充，接近空电（低 SOC）时不能大功率猛放。点击「降额曲线」按钮即可打开分段线性折线编辑器：上方画布实时画出<strong>充电上限折线</strong>与<strong>放电上限折线</strong>，下方左右两张表支持点击 <code>+ 折点</code> 增加拐点或点 <code>×</code> 删除拐点。系统会自动检查 SOC 从小到大递增且百分比在 <code>0~100%</code> 之间，保存后下一拍求解立即生效。
+          </p>
+          <figure class="doc-shot">
+            <img src="/manual/assets/10-derating-dialog.jpg" alt="储能SOC充放电降额折线编辑器" loading="lazy" />
+            <figcaption>图 6-3 储能充放电降额曲线编辑器：支持自由增删折点并实时预览双折线包络</figcaption>
+          </figure>
+        </section>
+
+        <!-- ==================== 第 7 章 ==================== -->
+        <section class="chapter-card" id="ch7">
+          <h2><span class="ch-num">07</span> 第 7 章 受控设备配置与 96 点计划曲线工作台</h2>
+
+          <h3>7.1 每台设备的三种控制状态（闭环 / 跟踪 / 开环）</h3>
+          <p>
+            现场经常遇到“2 号风机今天定检不能动”、“交流储能今天要按调度给定的削峰填谷计划曲线走，其余设备继续自动平衡”的情况。在「设备配置」页面，全站 29 台受控设备每一台都可以独立设置控制状态：
+          </p>
+          <ul>
+            <li><strong>闭环（Closed）：</strong>默认值。这台设备完全交给 AGC 优化器在 <code>[最小出力, 最大出力]</code> 范围内自动分配目标功率。</li>
+            <li><strong>跟踪（Track）：</strong>这台设备<strong>不再参与自由寻优，而是严格锁定右侧配置的 96 点日计划曲线当前时刻值</strong>作为目标出力；由此产生的母线功率余缺，由其他处于「闭环」的设备自动分担。</li>
+            <li><strong>开环（Open）：</strong>就地退出 AGC 自动调节（目标值保持当前实测不变，不发自动指令），用于设备检修、试验或人工就地定值运行。</li>
+          </ul>
+
+          <h3>7.2 无边框原位参数编辑与整站方案备份</h3>
+          <p>
+            左侧表格直接支持原位修改每台设备的 <code>控制状态</code>、<code>最小出力 Pmin</code>、<code>最大出力 Pmax</code>、<code>最大调节步长</code> 和 <code>指令死区</code>（目标变化小于死区时不重复发令，减少现场通信磨损）。若填入下限大于上限等非法数值，单元格会立即亮红框拦截提示。改完后点顶栏蓝色的「保存配置」即可落盘。
+          </p>
+          <p>
+            点击右上角「批量与方案 ▾」菜单，还可以一键把当前筛选出的一批设备同时切状态、统一改步长死区，或者把全站 29 台设备的全部参数连同 96 点曲线一键<strong>导出为 JSON 方案文件</strong>备份到本地，随时导入恢复。
+          </p>
+          <div class="shot-grid-2">
+            <figure class="doc-shot">
+              <img src="/manual/assets/11-device-config-main.jpg" alt="受控设备配置与96点曲线工作台" loading="lazy" />
+              <figcaption>图 7-1 受控设备配置页：左表原位编辑 29 台设备状态与限值，右栏编辑选中设备的 96 点日计划曲线</figcaption>
+            </figure>
+            <figure class="doc-shot">
+              <img src="/manual/assets/12-device-config-batch.jpg" alt="设备批量操作与JSON方案导入导出菜单" loading="lazy" />
+              <figcaption>图 7-2 「批量与方案」弹出菜单：支持批量改状态/步长及整站 JSON 配置导出与导入</figcaption>
+            </figure>
+          </div>
+
+          <h3>7.3 96 点预设曲线的四种高效录入办法</h3>
+          <p>一天 24 小时按 15 分钟一拍共 96 个点（<code>00:00 ~ 23:45</code>），系统提供了四种非常省事的录入手段：</p>
+          <ol>
+            <li><strong>套用内置模板：</strong>在右上模板下拉框选择「当前值平线」、「零值平线」、「50% 出力平线」、「光伏日间钟形」或「早晚双峰曲线」一键铺底。</li>
+            <li><strong>画布直接鼠标涂抹：</strong>在曲线画布上按住鼠标左键直接拖动“画线”，就能像修图一样顺滑拉出你想要的波峰波谷；画错了点「撤销」即可回退。</li>
+            <li><strong>从 Excel 直接复制粘贴（推荐）：</strong>在 Excel 或记事本里准备好一列功率数字（不管是 96 个数还是从某时段开始的十几个数），点中下方时段表起始格按 <code>Ctrl + V</code>，系统会自动按顺序批量填进后续时段并限制在设备合法量程内！</li>
+            <li><strong>CSV 导入与同类设备复制：</strong>支持导入标准 CSV 文件；配好 1 号风机的曲线后，点菜单里的「复制到同类设备」，就能一键同步给同组的其余 9 台风机，不用重复劳动。</li>
+          </ol>
+          <div class="callout is-warn">
+            <strong>注意区分两个保存按钮：</strong>修改了右侧 96 点曲线（此时显示橙色「草稿」徽章）请点右栏顶部的<strong>「保存曲线」</strong>；修改了左侧表格里的控制状态、上下限或死区，请点左栏顶部的<strong>「保存配置」</strong>。
+          </div>
+        </section>
+
+        <!-- ==================== 第 8～10 章 ==================== -->
+        <section class="chapter-card" id="ch8">
+          <h2><span class="ch-num">08</span> 第 8 章 一次接线图交互操控</h2>
+          <p>
+            「接线图」页面直接加载秦岭站真实的电气一次 SVG 接线图（<code>qinling.svg</code>），把枯燥的数据表还原到具体的母线、断路器和支路位置上：
+          </p>
+          <ul>
+            <li><strong>自由浏览：</strong>鼠标滚轮以光标为中心无级放大缩小，按住左键拖拽平移画布，点工具栏「自适应」一键铺满居中。</li>
+            <li><strong>双动态图层：</strong>右上角「图层 ▾」可独立开关<strong>潮流方向动画箭头</strong>（当支路有功超过设定阈值时自动显示流动箭头）和<strong>实时遥测数值标签</strong>。</li>
+            <li><strong>点设备直接遥控遥调：</strong>在图上直接点击任意受控风机、光伏、储能、柴发或变流器图元，会弹出该设备的实时遥测卡片，核对当前有功、无功、SOC 与分合闸状态后，可直接点击底部的操作按钮发起人工遥调或遥控。</li>
+          </ul>
+          <figure class="doc-shot">
+            <img src="/manual/assets/13-diagram-interactive.jpg" alt="秦岭站一次接线图交互监控" loading="lazy" />
+            <figcaption>图 8-1 秦岭站一次接线图页面：支持无级缩放平移、动态潮流箭头叠加与点击设备图元直接操控</figcaption>
+          </figure>
+        </section>
+
+        <section class="chapter-card" id="ch9">
+          <h2><span class="ch-num">09</span> 第 9 章 电网模型浏览器</h2>
+          <p>
+            想查某台设备挂在哪条母线上、额定容量是多少、模型库里原始参数怎么填的，直接打开「电网模型」页面：左侧按设备类型（交流风电、直流风电、光伏、储能、柴发、变流器、氢能设备、负荷等）列出清晰目录树并统计台数，支持输入关键字过滤；点击左侧任意分类或单台设备，右侧表格立即列出其完整静态模型字段。
+          </p>
+          <figure class="doc-shot">
+            <img src="/manual/assets/14-model-browser.jpg" alt="电网模型浏览器页面" loading="lazy" />
+            <figcaption>图 9-1 电网模型浏览器：左树按设备类型检索，右表展示设备静态额定参数与拓扑归属</figcaption>
+          </figure>
+        </section>
+
+        <section class="chapter-card" id="ch10">
+          <h2><span class="ch-num">10</span> 第 10 章 实时量测监控与坏数据排查</h2>
+          <p>
+            「实时量测」页面用于核查 SCADA 实时库送过来的 500 多个原始遥测与遥信测点质量：
+          </p>
+          <ul>
+            <li><strong>快速抓坏数据：</strong>勾选顶部工具栏的<strong>「仅看异常」</strong>复选框，表格会立刻筛出所有品质位无效（<code>valid = 0</code>）或通信断联的测点，现场排查采集故障非常快。</li>
+            <li><strong>单点滚动曲线联动：</strong>在中间表格里鼠标点击任意一行测点（比如某台风机的有功 <code>P_GEN</code> 或某组电池的 <code>SOC</code>），右侧曲线框会立即拉出该测点最近 <code>15min / 1h / 6h</code> 的历史变化曲线，判断数值是卡死不动还是正常波动一目了然。</li>
+          </ul>
+          <figure class="doc-shot">
+            <img src="/manual/assets/15-measurements-page.jpg" alt="实时量测监控与单点历史轨迹页" loading="lazy" />
+            <figcaption>图 10-1 实时量测监控页：支持按设备树、测点类型、关键字及「仅看异常」过滤，点击任意测点联动绘制右侧历史曲线</figcaption>
+          </figure>
+        </section>
+
+        <!-- ==================== 第 11～13 章 ==================== -->
+        <section class="chapter-card" id="ch11">
+          <h2><span class="ch-num">11</span> 第 11 章 四遥控制指令台账与人工下发</h2>
+          <p>
+            不管是 AGC 闭环自动发出去的指令，还是值班员手动下发的指令，每一条都会记录在「控制指令」页面里，分为<strong>遥调（YT，连续数值，如功率定值 kW）</strong>和<strong>遥控（YK，离散开关，如合闸 1 / 分闸 0）</strong>两个标签页：
+          </p>
+          <ul>
+            <li><strong>看懂回执状态（Ack）：</strong>指令写进 SCADA 下发表后，系统会盯住下发确认标志。正常确认显示绿标；若超过设定的超时时间（默认 <code>5s</code>）仍未收到回执，会标为超时告警。当连续多拍回执失败达到设定阈值时，系统会自动触发<strong>通道故障保护退开环</strong>，防止在通道卡死时堆积旧指令。</li>
+            <li><strong>随时人工发令：</strong>点击顶部常驻的「人工操作」按钮，从下拉框选定目标设备测点（系统会自动提示该测点的允许上下限量程），输入定值并经高危二次确认后即可直接下发。</li>
+          </ul>
+          <figure class="doc-shot">
+            <img src="/manual/assets/16-commands-page.jpg" alt="四遥控制指令管理台账页" loading="lazy" />
+            <figcaption>图 11-1 控制指令管理页：支持遥调 YT / 遥控 YK 分栏、按自动/人工来源筛选、人工发令及单测点下发轨迹追踪</figcaption>
+          </figure>
+        </section>
+
+        <section class="chapter-card" id="ch12">
+          <h2><span class="ch-num">12</span> 第 12 章 曲线查询与单设备跟踪审计</h2>
+          <p>
+            交接班对账、写运行分析报告或核查“为什么某台设备没听指挥”时，打开「曲线查询」页面。顶部提供两种查询模式：
+          </p>
+          <ul>
+            <li><strong>系统汇总模式：</strong>左侧自由勾选任意几条全站级曲线（如总负荷、绿电出力、绿电目标、柴发出力、总储能 SOC、储氢压力等）叠加在一张双轴图上对比，支持向前/向后翻看历史时间段并一键<strong>导出 CSV</strong> 到 Excel 分析。</li>
+            <li><strong>单设备审计模式：</strong>专门用来查“指令跟没跟上”——在左侧点选具体某一台受控设备（如 <code>交流电化学储能-26</code>），右侧直接把这台机组的<strong>AGC 目标指令曲线</strong>与<strong>SCADA 实际回采曲线</strong>画在一起，并在顶部自动算出这段时间内的平均偏差、最大偏差与跟踪合格率。</li>
+          </ul>
+          <figure class="doc-shot">
+            <img src="/manual/assets/17-curves-audit-page.jpg" alt="多维曲线查询与单设备跟踪审计页" loading="lazy" />
+            <figcaption>图 12-1 曲线查询页：支持全站多序列自由叠加对比与单设备指令跟踪审计双模式，可一键导出 CSV 数据表</figcaption>
+          </figure>
+        </section>
+
+        <section class="chapter-card" id="ch13">
+          <h2><span class="ch-num">13</span> 第 13 章 运行日志与系统后台参数维护</h2>
+          <p>
+            系统运行过程中的启停操作、参数修改、模式切换、极地工况覆写、数据帧过期告警以及通道超时异常，全部按时间倒序记录在「运行日志」页面。勾选顶部的「仅看告警」即可过滤掉常规流水，直奔异常事件；当系统出现未恢复异常时，顶栏右侧也会亮起红色呼吸角标，点击角标可直接跳到这里定位原因。
+          </p>
+          <p>
+            点击右上角齿轮菜单底部的「后台与系统运行参数...」，可打开系统级维护窗口，分两栏管理底层运行策略：
+          </p>
+          <ul>
+            <li><strong>后台运行与留存保护：</strong>设置后台扫描 SCADA 库的周期（默认 <code>1s</code>）、数据帧过期上限（超过 <code>30s</code> 未更新判定为陈旧断面）、四遥指令超时秒数、回执连续失败告警阈值及是否<strong>通道故障自动退开环</strong>；同时可设定历史趋势与周期记录的保留天数（<code>7 / 30 / 90 / 365 天</code>），或点击左下角<strong>「立即清理历史」</strong>手工释放磁盘空间。</li>
+            <li><strong>WEB 运行参数：</strong>设置浏览器前端轮询刷新间隔、日志每页条数、默认左栏模式，以及一次接线图上多大的电功率（kW）/ 氢流量（Nm³/h）才激活潮流动态箭头。</li>
+          </ul>
+          <figure class="doc-shot">
+            <img src="/manual/assets/18-history-and-sysset.jpg" alt="运行日志页面与系统运行参数弹窗" loading="lazy" />
+            <figcaption>图 13-1 运行日志与「系统设置」弹窗：集中配置刷新率、超时保护阈值、自动退开环开关与历史数据留存清理策略</figcaption>
+          </figure>
+        </section>
+
+        <!-- ==================== 第 14 章：8 大实战示例教学（步步有图） ==================== -->
+        <section class="chapter-card" id="ch14">
+          <h2><span class="ch-num">14</span> 第 14 章 现场实操示例教学（8 个完整案例 · 每步配实机截图）</h2>
+          <p>
+            下面把现场值班和调试最常遇到的 8 类工作拆成具体步骤，每一步都在真实界面上用红色序号标出了操作位置和核对重点，照着做就能上手。
+          </p>
+
+          <!-- 案例 1 -->
+          <div class="tutorial-box" id="tut1">
+            <div class="tutorial-head">
+              <h3>示例教学 1：日常接班巡检、开环试算与安全切入闭环运行</h3>
+              <span class="tut-tag">日常值班必会 · 共 4 步</span>
+            </div>
+            <p><strong>适用场景：</strong>每日交接班或系统重启后，先核查全站通信与储能裕度，在开环安全状态下试算一拍确认合理，再正式投入闭环自动调度，并掌握突发异常时的一键紧急停控动作。</p>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 1 步</span> 在主页核对连接状态、顶栏气象与交直流储能安全带</div>
+              <p>切到「主页」，先看左上角指示灯是否为绿点 <code>在线 · qinling</code>；再扫一眼顶栏 8 项总负荷、绿电占比与当前风速/光照/气温；最后确认左右两栏的交、直流储能 SOC 绿色进度条均落在半透明安全区间带内。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut1-step1.jpg" alt="示例1第1步：主页接班巡检" loading="lazy" />
+                <figcaption>示例 1 - 第 1 步：确认 SCADA 在线、核对顶栏电/气实测值与左右两侧储能 SOC 安全裕度</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 2 步</span> 保持开环状态点击「单次计算」，检查底部决策摘要</div>
+              <p>确认顶栏中间显示蓝色的 <code>开环</code> 标志后，点击中央潮流图面板右上角的<strong>「单次计算」</strong>。算完后直接看底部面板的「最新控制决策摘要」，逐行核对新能源是否合理消纳、柴发是否守住安全下限、储能充放电方向是否符合预期。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut1-step2.jpg" alt="示例1第2步：开环单次试算并查看决策摘要" loading="lazy" />
+                <figcaption>示例 1 - 第 2 步：点击「单次计算」执行开环安全试算，在底栏逐条核验调控逻辑</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 3 步</span> 进入「AGC 控制」页切至「闭环」并启动实时循环</div>
+              <p>试算结果确认无误后，进入「AGC 控制」页面：先在「控制方式」分段开关中点选<strong>「闭环」</strong>，再点击上方主按钮<strong>「启动实时控制」</strong>。此时后台按设定周期自动求解并向 SCADA 下发变动指令，可在右侧表格实时观察各设备实测值跟随目标值变化。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut1-step3.jpg" alt="示例1第3步：切换闭环并启动自动实时控制" loading="lazy" />
+                <figcaption>示例 1 - 第 3 步：切换为「闭环」并点击「启动实时控制」，投入周期自动调度</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 4 步</span> 应急演练：点击顶栏「紧急停控」一键退回开环停止态</div>
+              <p>若现场突然发生设备跳闸或通信异常需要人工立刻接管，无需切页寻找开关，直接点击顶栏右侧红色的<strong>「紧急停控」</strong>按钮，在弹出的确认框点<strong>「确认执行」</strong>，系统瞬间停掉自动线程并切回开环。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut1-step4.jpg" alt="示例1第4步：顶栏一键紧急停控确认" loading="lazy" />
+                <figcaption>示例 1 - 第 4 步：触发顶栏「紧急停控」弹出二次确认框，确认后立即停自动并退回开环</figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <!-- 案例 2 -->
+          <div class="tutorial-box" id="tut2">
+            <div class="tutorial-head">
+              <h3>示例教学 2：南极下降暴风雪（风速 ≥35 m/s 风机切出）沙盘仿真推演</h3>
+              <span class="tut-tag">反事故演练 · 共 3 步</span>
+            </div>
+            <p><strong>适用场景：</strong>在暴风雪来临前（建议在开环模式下进行），利用大屏左上角的极地气象沙盘模拟超过 <code>35 m/s</code> 的超速大风切出工况，提前验证全站风电归零瞬间柴油机与储能能否顶住全部负荷（含采暖负荷激增）。</p>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 1 步</span> 在大屏左上角选择「下降暴风雪 · 超速切出」预设</div>
+              <p>打开「大屏主画面」，在左上角「南极气象与源荷耦合」面板的下拉菜单中选择<strong>「下降暴风雪 · 切出保护 ≥35m/s」</strong>，表格会自动填入模拟气象参数（风速 <code>36.5 m/s</code>、辐照度 <code>35 W/m²</code>、气温 <code>-28.0 °C</code>、覆冰 <code>25%</code>、采暖负荷上浮 <code>+22%</code>），你也可以按需手动微调这些数值。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut2-step1.jpg" alt="示例2第1步：选择下降暴风雪预设工况" loading="lazy" />
+                <figcaption>示例 2 - 第 1 步：选中暴风雪预设，自动载入大风、低温、覆冰与采暖负荷增量参数</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 2 步</span> 点击「应用并计算」，核验风机切出保护与可发率折算</div>
+              <p>点击工具栏的<strong>「应用并计算」</strong>，面板右上角徽章变为橙色<code>工况仿真</code>。看下方耦合条：由于风速超过 <code>35 m/s</code> 安全红线，<strong>风电可发率直接触发切出保护降为 <code>0.0%</code></strong>，同时电池低温倍率自动按极寒折算降至 <code>74%</code>。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut2-step2.jpg" alt="示例2第2步：应用仿真并触发风机切出保护" loading="lazy" />
+                <figcaption>示例 2 - 第 2 步：应用仿真工况后风电可发率归零，右侧指令榜可见多台柴发同步拉起出力</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 3 步</span> 查看柴储接力保供结果，演练完毕点击「复位」恢复实测</div>
+              <p>观察中央态势图与右侧决策流：交直流风电全部停机为 <code>0 kW</code>，AGC 自动把多台柴油发电机目标功率拉高至 <code>289 kW</code> 安全保供带并协调储能功率，母线功率平衡偏差保持 <code>0.00 kW</code>。演练确认完毕后，务必点击<strong>「复位」</strong>切回绿色 <code>SCADA 实测</code> 状态。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut2-step3.jpg" alt="示例2第3步：核验保供结果并点击复位恢复实测" loading="lazy" />
+                <figcaption>示例 2 - 第 3 步：核对态势主图与决策流中的柴储保供方案，完成后点击「复位」回归真实遥测</figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <!-- 案例 3 -->
+          <div class="tutorial-box" id="tut3">
+            <div class="tutorial-head">
+              <h3>示例教学 3：录入 96 点日计划曲线并将指定机组投入「跟踪」模式</h3>
+              <span class="tut-tag">计划曲线调度 · 共 4 步</span>
+            </div>
+            <p><strong>适用场景：</strong>科考站某台光伏或储能需要严格按照预先排好的 24 小时（每 15 分钟一点，共 96 点）功率计划运行，其余机组继续由 AGC 自动平衡差额。</p>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 1 步</span> 在「设备配置」表中选中需要编排计划的目标设备</div>
+              <p>进入「设备配置」页面，可通过左上角设备组下拉框筛选，在表格中点击目标设备所在行，右侧面板标题会立即切换为该设备的 96 点预设曲线编辑器。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut3-step1.jpg" alt="示例3第1步：选中目标受控设备行" loading="lazy" />
+                <figcaption>示例 3 - 第 1 步：在设备配置表选中目标设备，右侧载入对应 96 点曲线画布与时段表</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 2 步</span> 套用模板、鼠标涂抹画布或从 Excel 按 Ctrl+V 粘贴数据</div>
+              <p>在右侧工具栏选择「光伏钟形」等模板铺底，或者直接在画布上按住鼠标拖动修改曲线形状；如果你手里已经有 Excel 算好的功率列，点击下方表格第一个时段输入框直接按 <code>Ctrl + V</code> 即可整列粘贴进去。此时右上角会出现橙色<code>草稿</code>提示。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut3-step2.jpg" alt="示例3第2步：编辑96点预设曲线" loading="lazy" />
+                <figcaption>示例 3 - 第 2 步：利用内置模板、画布鼠标涂抹或剪贴板批量粘贴生成 96 点曲线</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 3 步</span> 保存曲线，并将该设备控制状态改为「跟踪」后保存配置</div>
+              <p>先点击右栏顶部的<strong>「保存曲线」</strong>（徽章变为绿色<code>已存</code>）；再回到左侧表格把这台设备的「控制状态」下拉框从<code>闭环</code>改为<strong>「跟踪」</strong>，最后点击左栏左上角的<strong>「保存配置」</strong>。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut3-step3.jpg" alt="示例3第3步：保存曲线并将设备切为跟踪状态" loading="lazy" />
+                <figcaption>示例 3 - 第 3 步：先点右侧「保存曲线」，再将左表控制状态设为「跟踪」并点「保存配置」</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 4 步</span> 触发 AGC 计算，核验该设备锁定计划值运行</div>
+              <p>切回「AGC 控制」页点一次「单次计算」，在分类指令表中可以看到这台「跟踪」态设备的目标出力已精确等于当前时刻对应的计划曲线功率值，母线剩余负荷自动分配给了其他闭环机组。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut3-step4.jpg" alt="示例3第4步：核验跟踪模式在AGC计算中的执行结果" loading="lazy" />
+                <figcaption>示例 3 - 第 4 步：在 AGC 控制策略表中确认跟踪机组按计划曲线定值输出</figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <!-- 案例 4 -->
+          <div class="tutorial-box" id="tut4">
+            <div class="tutorial-head">
+              <h3>示例教学 4：整定储能 SOC 降额折线并通过「策略预演」零风险核验</h3>
+              <span class="tut-tag">电池保护与预演 · 共 3 步</span>
+            </div>
+            <p><strong>适用场景：</strong>冬季低温期希望在电池 SOC 超过 <code>80%</code> 时提前压降充电功率防止析锂，改完参数后先用「策略预演」在内存里看效果，确认没问题再投入正式循环。</p>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 1 步</span> 打开「降额曲线」窗口，编辑充放电上限折点并保存</div>
+              <p>在「AGC 控制」页点击「降额曲线」按钮，可点击 <code>+ 折点</code> 新增拐点并修改各 SOC 点允许的最大充/放电功率百分比，上方折线图会实时重绘，确认平滑单调后点击「保存」。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut4-step1.jpg" alt="示例4第1步：编辑并保存储能SOC降额折线" loading="lazy" />
+                <figcaption>示例 4 - 第 1 步：在降额曲线弹窗调整高/低 SOC 区间的功率限制折点并实时预览</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 2 步</span> 在「控制参数 → 储能与安全保护」核对 SOC 上下限与护栏</div>
+              <p>点击「控制参数」切到「储能与安全保护」标签页，检查全站 <code>SOC 下限 / 上限</code>、死区及构网/柴发保护裕度是否匹配当前运行边界。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut4-step2.jpg" alt="示例4第2步：检查储能与安全保护参数" loading="lazy" />
+                <figcaption>示例 4 - 第 2 步：在控制参数「储能与安全保护」分页核查 SOC 边界与柴发护栏参数</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 3 步</span> 点击「策略预演」做纯内存沙盘验证（零写库 · 零下发）</div>
+              <p>点击运行控制栏的<strong>「策略预演」</strong>，系统不会写入数据库也不会发任何指令，而是在右侧表格直接展示预演计算出的各机组目标值，确认储能功率已被新折线稳妥限幅后，点右上角退出预演即可安心运行。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut4-step3.jpg" alt="示例4第3步：执行策略预演核对分配结果" loading="lazy" />
+                <figcaption>示例 4 - 第 3 步：使用「策略预演」无风险检验新降额边界下的全站功率分配</figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <!-- 案例 5 -->
+          <div class="tutorial-box" id="tut5">
+            <div class="tutorial-head">
+              <h3>示例教学 5：在一次接线图定位具体设备并直接下发人工遥调（YT）</h3>
+              <span class="tut-tag">图形化操控 · 共 3 步</span>
+            </div>
+            <p><strong>适用场景：</strong>现场巡检需要对某条具体母线支路上的机组单独发定值试验，直接在一次电气接线图上看着潮流方向点选设备下令，防止在长列表里看错设备编号。</p>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 1 步</span> 在「接线图」缩放定位目标支路并核查实时潮流图层</div>
+              <p>打开「接线图」页面，点「自适应」或滚动鼠标滚轮放大目标母线区域，确认右上角「图层」已勾选潮流箭头与遥测数值标签。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut5-step1.jpg" alt="示例5第1步：在一次接线图定位支路并开启图层" loading="lazy" />
+                <figcaption>示例 5 - 第 1 步：在一次接线图自适应定位目标母线，查看支路潮流箭头与遥测浮签</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 2 步</span> 点击设备 SVG 图元弹出实时详情卡，发起人工遥调</div>
+              <p>用鼠标左键直接点击图上的目标设备符号，弹出该设备的实时遥测核对卡，确认当前出力与运行状态无误后，点击底部的遥调/遥控动作按钮。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut5-step2.jpg" alt="示例5第2步：点击SVG设备图元打开实时详情卡" loading="lazy" />
+                <figcaption>示例 5 - 第 2 步：点击接线图设备图元弹出实时数据卡片，点击底部人工操作按钮</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 3 步</span> 对照允许量程输入设定值（支持 ±10% 微调）并确认下发</div>
+              <p>在「人工操作」弹窗里先看一眼系统提示的<strong>允许量程</strong>（超出量程会被拦截），输入目标功率（或点下方 <code>0 / -10% / 当前 / +10%</code> 快捷按钮），点击红色<strong>「确认下发」</strong>并二次确认，指令立即送入 SCADA 通道。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut5-step3.jpg" alt="示例5第3步：输入目标遥调值并确认下发" loading="lazy" />
+                <figcaption>示例 5 - 第 3 步：核对设备允许量程后填入目标值，经安全确认完成人工遥调下发</figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <!-- 案例 6 -->
+          <div class="tutorial-box" id="tut6">
+            <div class="tutorial-head">
+              <h3>示例教学 6：在「控制指令」台账执行人工遥控（YK）与回执轨迹核查</h3>
+              <span class="tut-tag">四遥闭环核查 · 共 3 步</span>
+            </div>
+            <p><strong>适用场景：</strong>需要对某受控开关测点执行人工投入/退出遥控（YK），并在下发后核查 SCADA 通道是否正确返回确认回执（Ack）及历史动作记录。</p>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 1 步</span> 在「控制指令」切到「遥控 (YK)」分栏并点「人工操作」</div>
+              <p>进入「控制指令」页面，顶部标签切到「遥控 (YK)」，点击工具栏右侧常驻的<strong>「人工操作」</strong>按钮。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut6-step1.jpg" alt="示例6第1步：进入遥控分栏并点击人工操作" loading="lazy" />
+                <figcaption>示例 6 - 第 1 步：切换至遥控（YK）台账并点击顶部「人工操作」入口</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 2 步</span> 下拉选择目标测点与分合闸状态，执行安全确认下发</div>
+              <p>在弹窗顶部「目标测点」下拉框选中具体受控点（选择题设计避免手输拼写错误），选择 <code>投入 / 合闸 (1)</code> 或 <code>退出 / 分闸 (0)</code>，点「确认下发」。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut6-step2.jpg" alt="示例6第2步：选择遥控测点与目标状态" loading="lazy" />
+                <figcaption>示例 6 - 第 2 步：通过下拉列表选定目标开关测点与目标状态，防止手工录错点号</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 3 步</span> 筛选指令来源并点击记录行查看回执与历史下发曲线</div>
+              <p>下发完成后，可在来源下拉框筛选「人工」或「自动」，点击表格中任意一条指令记录，右侧画布会同步画出该测点最近一段时间的历史下发阶梯轨迹。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut6-step3.jpg" alt="示例6第3步：核查指令回执状态与历史轨迹曲线" loading="lazy" />
+                <figcaption>示例 6 - 第 3 步：在指令表核查回执状态，联动查看右侧单测点历史下发轨迹</figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <!-- 案例 7 -->
+          <div class="tutorial-box" id="tut7">
+            <div class="tutorial-head">
+              <h3>示例教学 7：排查单台机组“出力未跟上指令”的双线审计与周期回放</h3>
+              <span class="tut-tag">运行复盘排障 · 共 3 步</span>
+            </div>
+            <p><strong>适用场景：</strong>值班发现某台储能或柴发实际出力与 AGC 目标总是差一截，需要定量评估它的跟踪误差，并翻回当时那一拍的历史断面查清原因。</p>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 1 步</span> 在「曲线查询」切换为「单设备审计」并点选待查设备</div>
+              <p>打开「曲线查询」页面，把左上角模式分段开关从「系统汇总」切到<strong>「单设备审计」</strong>，然后在左侧设备列表中点击要排查的那台机组。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut7-step1.jpg" alt="示例7第1步：切换单设备审计模式并选择机组" loading="lazy" />
+                <figcaption>示例 7 - 第 1 步：开启「单设备审计」模式并在左栏点选待核查受控设备</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 2 步</span> 对比目标曲线与实测曲线，查看误差统计或导出 CSV</div>
+              <p>右侧画布会将该设备的目标设定值与实际回采功率叠画在一起，顶部自动给出平均绝对偏差与最大偏差统计；点「导出 CSV」即可保存完整对账表提交给设备厂家排查就地控制器死区或通信延迟。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut7-step2.jpg" alt="示例7第2步：双线对比审计并查看跟踪误差统计" loading="lazy" />
+                <figcaption>示例 7 - 第 2 步：直观比对目标指令与实际出力双曲线，顶部自动汇总跟踪偏差指标</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 3 步</span> 在「AGC 控制」使用周期导航条 ◀ / ▶ 回放历史断面</div>
+              <p>记下出现偏差的时刻后，切到「AGC 控制」页，点击右上角周期胶囊里的 <code>◀</code> 按钮即可逐拍往回翻历史周期断面，完整重现当时那一拍的气象、各机上下限与决策文本；查完点「最新」即刻回到实时监盘。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut7-step3.jpg" alt="示例7第3步：回放历史控制周期断面" loading="lazy" />
+                <figcaption>示例 7 - 第 3 步：通过周期回放按钮精准复盘历史某一拍的输入边界与求解明细</figcaption>
+              </figure>
+            </div>
+          </div>
+
+          <!-- 案例 8 -->
+          <div class="tutorial-box" id="tut8">
+            <div class="tutorial-head">
+              <h3>示例教学 8：整站配置 JSON 备份迁移、三语/日夜切换与历史库瘦身</h3>
+              <span class="tut-tag">运维与交接班 · 共 3 步</span>
+            </div>
+            <p><strong>适用场景：</strong>科考队轮换交接班、升级调试前后备份整站 29 台设备的参数与 96 点曲线，切换外籍队员语言/值班护眼配色，以及定期清理 <code>agc.db</code> 过期历史记录。</p>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 1 步</span> 一键导出 / 导入整站 29 台设备配置与曲线 JSON 方案包</div>
+              <p>在「设备配置」页面打开右上角「批量与方案 ▾」菜单，点击<strong>「导出方案 JSON」</strong>即可将全站所有设备的控制状态、上下限、步长死区和 96 点预设曲线打包下载成一个文件；需要恢复时点「导入方案 JSON」选中该文件即可整站还原。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut8-step1.jpg" alt="示例8第1步：导出与导入整站设备配置JSON方案" loading="lazy" />
+                <figcaption>示例 8 - 第 1 步：利用「导出 / 导入方案 JSON」完成整站 29 台设备定值与曲线的一键备份迁移</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 2 步</span> 在右上角偏好菜单切换中/英/俄三语、16 套主题或离线下载说明书</div>
+              <p>点击顶栏右上角齿轮按钮，可即时切换简体中文、英文（EN）或俄文（RU），按白班/夜班光线挑选最顺眼的配色主题，并可直接点击底部两个下载按钮把本说明书保存为离线单文件 HTML 或正式 PDF。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut8-step2.jpg" alt="示例8第2步：切换多语言、16套主题及下载说明书" loading="lazy" />
+                <figcaption>示例 8 - 第 2 步：在偏好菜单一键切换语言、日夜主题并下载离线 HTML / PDF 说明书</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 3 步</span> 打开系统设置配置历史留存天数，或点击「立即清理历史」</div>
+              <p>在偏好菜单点击「后台与系统运行参数...」，核对历史留存天数（默认保留 <code>30 天</code>）与最大周期数；若长期高频运行后需要立即瘦身数据库，点击左下角<strong>「立即清理历史」</strong>确认即可清理超期旧数据（不影响任何当前参数与曲线配置）。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut8-step3.jpg" alt="示例8第3步：配置留存策略并执行立即清理历史" loading="lazy" />
+                <figcaption>示例 8 - 第 3 步：设置历史留存上限并支持一键安全清理超期历史记录</figcaption>
+              </figure>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 第 15 章 ==================== -->
+        <section class="chapter-card" id="ch15">
+          <h2><span class="ch-num">15</span> 第 15 章 现场常见问题排查（FAQ）与后端接口速查</h2>
+
+          <h3>15.1 现场常见问题速查表</h3>
+          <table class="doc-table">
+            <thead>
+              <tr><th style="width:26%">现场看到的现象</th><th style="width:34%">真实原因</th><th>处理办法</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>点了「启动实时控制」，周期也在涨，但现场设备功率一点没动</td>
+                <td>当前处于<strong>「开环」</strong>模式（只算不发），或者对应设备在「设备配置」里被设成了单独「开环」。</td>
+                <td>检查顶栏胶囊是否为<code>开环</code>，确认安全后在「AGC 控制」切为<code>闭环</code>；并检查「设备配置」里该机是否为<code>闭环</code>或<code>跟踪</code>。</td>
+              </tr>
+              <tr>
+                <td>大屏或主页显示风电可发率为 <code>0%</code>，但外头风很大</td>
+                <td>要么是南极下降风真超过了 <code>35 m/s</code> 触发切出停机，要么是大屏左上角还停留在上次演练的「暴风雪仿真覆写」没复位。</td>
+                <td>看大屏左上角徽章是不是橙色<code>工况仿真</code>，如果是，点一下旁边的<strong>「复位」</strong>即可切回真实 SCADA 风速。</td>
+              </tr>
+              <tr>
+                <td>运行中突然弹出告警，系统自己从「闭环」跳回了「开环」</td>
+                <td>触发了<strong>四遥通道回执连续超时保护</strong>——SCADA 下发通道对端未及时确认指令，系统为防盲发自动退回开环。</td>
+                <td>去「控制指令」和「运行日志」查看是哪几台 RTU 测点超时，恢复通信前置机后再手动重新切回闭环。</td>
+              </tr>
+              <tr>
+                <td>「实时量测」或「控制指令」右侧曲线显示“静态断面 / 暂无采样点”</td>
+                <td>系统坚持不造假数据：刚启动且实时库尚未滚动更新、或还没跑过策略计算时，历史表确实为空。</td>
+                <td>点击主页或控制页的「单次计算」（或开启自动循环运行几拍），真实采样点生成后曲线会自动绘制。</td>
+              </tr>
+              <tr>
+                <td>在「设备配置」里改好了 96 点曲线，下一拍设备没按曲线走</td>
+                <td>只保存了曲线但忘了把该设备左侧的「控制状态」改成<code>跟踪</code>，或者忘了点左上的「保存配置」。</td>
+                <td>确认右栏徽章显示<code>已存</code>，同时左表该行状态选为<code>跟踪</code>并点一次左上角「保存配置」。</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h3>15.2 核心 HTTP REST 接口速查（供二次开发与自动化联调参考）</h3>
+          <table class="doc-table">
+            <thead>
+              <tr><th>方法与路径</th><th>功能用途</th><th>关键参数说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>GET /api/health</code></td><td>服务存活与四库路径健康检查</td><td>返回 <code>pid</code>、四库路径、<code>auto_enabled</code>、<code>loop_mode</code></td></tr>
+              <tr><td><code>GET /api/snapshot</code></td><td>获取全站实时遥测、气象折算与最新策略断面</td><td><code>static=1</code> 含静态台账；<code>lite=1</code> 轻量增量轮询</td></tr>
+              <tr><td><code>POST /api/agc/control</code></td><td>核心控制动作（启停/单次计算/切开闭环/改参数）</td><td><code>action</code>: <code>start | stop | calculate_once | set_mode | save_settings</code></td></tr>
+              <tr><td><code>POST /api/agc/preview</code></td><td>纯内存零副作用策略沙盘预演</td><td>可传入临时 <code>settings</code>、<code>preset</code> 或 <code>device_configs</code></td></tr>
+              <tr><td><code>POST /api/agc/emergency-stop</code></td><td>最高优先级紧急停控（停循环 + 强制退开环）</td><td><code>reason</code> 记录触发原因并写入告警日志</td></tr>
+              <tr><td><code>POST /api/agc/environment</code></td><td>南极极端气象仿真覆写与复位</td><td><code>action</code>: <code>apply | reset</code>，支持风速/辐照/气温/覆冰/热负荷</td></tr>
+              <tr><td><code>GET/POST /api/device-configs</code></td><td>读取或批量保存 29 台受控设备三态与限值配置</td><td>校验 <code>p_min &lt;= p_max</code>、步长与死区合法性</td></tr>
+              <tr><td><code>GET/POST /api/device-configs/curve</code></td><td>读取或保存单台设备 96 点日计划曲线</td><td>支持 <code>step</code>（15m 阶梯）与 <code>linear</code>（线性插值）</td></tr>
+              <tr><td><code>POST /api/commands/manual</code></td><td>人工下发单点遥调（YT）或遥控（YK）指令</td><td>含设备允许量程服务端二次校验与回执追踪</td></tr>
+              <tr><td><code>GET /api/manual/download</code></td><td>下载本软件说明书离线文件</td><td><code>format=html</code>（单文件内嵌大图）或 <code>format=pdf</code></td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <!-- ==================== 第 16 章：项目总结 ==================== -->
+        <section class="chapter-card" id="ch16">
+          <h2><span class="ch-num">16</span> 第 16 章 项目总结</h2>
+          <p>
+            围绕中国南极秦岭站“孤岛运行、极端风雪极昼夜交替、燃油补给昂贵、供电安全零容错”的实际工况，本套交直流混合氢能微电网 AGC 控制系统把底层数据采集、极地环境折算、多能协调优化与四遥指令安全闭环串成了一条完整、透明、好用的工程链路：
+          </p>
+          <ul>
+            <li><strong>在调度能力上，把“各自为战”变成了“全站一盘棋”：</strong>系统将 750V 直流网、380V 交流网与氢能长时储能放在同一个协调模型里算总账，既能在大风强光时吃满绿电、少烧柴油，又能在暴风雪风机切出或极夜低温时守住柴发最低负载红线与电池 SOC 安全带。</li>
+            <li><strong>在人机协作上，把“黑盒自动”变成了“步步可控”：</strong>值班员手里始终握着三层主动权——改参数前有「策略预演」提前探路，刚投运时有「开环计算」观察核对，单台检修或跑计划时有「设备独立三态 + 96 点曲线」，万一现场或通道出状况，还有「自动退开环」与顶栏常驻「紧急停控」双保险兜底。</li>
+            <li><strong>在日常使用上，坚持看图说话、真实留痕：</strong>全站界面压缩冗余装饰，把屏幕空间留给潮流图、裕度条、实时曲线与参数表；从每一拍为什么这么调，到每一条四遥指令有没有回执、每台机组跟没跟上目标，全都留有清晰台账与可导出的审计曲线。</li>
+          </ul>
+          <div class="callout is-ok">
+            <strong>给现场值班与运维同事的三句实操口诀：</strong><br />
+            1. <strong>先看再动：</strong>接班先扫一眼顶栏连接绿点、实时风速和交直流储能安全带，开环试算一拍看明白摘要再切闭环；<br />
+            2. <strong>先演后存：</strong>无论是改全局控制参数、改 SOC 降额折线还是模拟极端天气，善用「策略预演」和气象沙盘，演练完记得点「复位」；<br />
+            3. <strong>勤备常清：</strong>调好的整站 29 台设备定值与 96 点曲线随手导出一份 JSON 留底，定期在系统设置检查历史留存策略，让系统常年保持轻快稳健。
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- 点击图片全屏放大查看灯箱 -->
+    <div id="imgLightbox" class="lightbox" hidden>
+      <img id="lightboxImg" alt="" />
+      <p id="lightboxCap"></p>
+    </div>
+
+    <script>
+      (function () {
+        // 1. 深浅阅读主题切换
+        const themeBtn = document.getElementById("docThemeBtn");
+        const savedTheme = localStorage.getItem("agcManualTheme");
+        if (savedTheme === "dark" || savedTheme === "light") {
+          document.documentElement.dataset.theme = savedTheme;
+        }
+        themeBtn?.addEventListener("click", () => {
+          const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+          document.documentElement.dataset.theme = next;
+          try { localStorage.setItem("agcManualTheme", next); } catch (_e) {}
+        });
+
+        // 2. 点击任意截图放大灯箱（Esc 或点击背景关闭）
+        const lb = document.getElementById("imgLightbox");
+        const lbImg = document.getElementById("lightboxImg");
+        const lbCap = document.getElementById("lightboxCap");
+        document.querySelectorAll("figure.doc-shot img").forEach((img) => {
+          img.addEventListener("click", () => {
+            if (!lb || !lbImg) return;
+            lbImg.src = img.src;
+            lbCap.textContent = img.closest("figure")?.querySelector("figcaption")?.textContent || img.alt || "";
+            lb.hidden = false;
+          });
+        });
+        lb?.addEventListener("click", () => { lb.hidden = true; });
+        document.addEventListener("keydown", (ev) => {
+          if (ev.key === "Escape" && lb && !lb.hidden) lb.hidden = true;
+        });
+
+        // 3. 左侧目录随滚动自动高亮当前章节
+        const tocLinks = Array.from(document.querySelectorAll("#tocList a[href^='#']"));
+        const targets = tocLinks
+          .map((a) => document.getElementById(a.getAttribute("href").slice(1)))
+          .filter(Boolean);
+
+        function syncActiveToc() {
+          let activeId = targets[0]?.id || "";
+          const offset = 115;
+          for (const sec of targets) {
+            if (sec.getBoundingClientRect().top <= offset) {
+              activeId = sec.id;
+            }
+          }
+          tocLinks.forEach((a) => {
+            a.classList.toggle("is-active", a.getAttribute("href") === "#" + activeId);
+          });
+        }
+        window.addEventListener("scroll", syncActiveToc, { passive: true });
+        syncActiveToc();
+
+        // 4. 章节全文即时筛选定位
+        const searchInput = document.getElementById("docSearchInput");
+        const chapters = Array.from(document.querySelectorAll(".chapter-card"));
+        searchInput?.addEventListener("input", () => {
+          const kw = searchInput.value.trim().toLowerCase();
+          chapters.forEach((card) => {
+            if (!kw) {
+              card.style.display = "";
+              return;
+            }
+            const hit = card.textContent.toLowerCase().includes(kw);
+            card.style.display = hit ? "" : "none";
+          });
+        });
+      })();
+    </script>
+  </body>
+</html>

@@ -1310,6 +1310,53 @@ class AGCRealtimeSystemTests(unittest.TestCase):
         self.assertFalse(res_rst["antarctic_coupling"]["override_active"])
         self.assertAlmostEqual(float(res_rst["control"]["latest"]["metrics"]["loadKw"]), base_load, delta=1.0)
 
+    def test_user_manual_online_and_html_pdf_download(self) -> None:
+        """验证软件说明书在线路由及 HTML 离线单文件 / PDF 双格式下载接口。"""
+        server, service = create_server(
+            host="127.0.0.1",
+            port=0,
+            model_db=self.env["model_db"],
+            scada_db=self.env["scada_db"],
+            svg_path=self.env["svg_path"],
+            agc_db=self.env["agc_db"],
+            start_background=False,
+        )
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        self.addCleanup(service.close)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{port}"
+
+        with urlopen(f"{base}/", timeout=5) as resp:
+            home_html = resp.read().decode("utf-8")
+        self.assertIn('href="/manual"', home_html)
+
+        with urlopen(f"{base}/manual", timeout=5) as resp:
+            manual_html = resp.read().decode("utf-8")
+        self.assertIn("项目背景、设计目的与产品特征", manual_html)
+        self.assertIn("项目总结", manual_html)
+        self.assertGreaterEqual(manual_html.count('<figure class="doc-shot">'), 40)
+
+        with urlopen(f"{base}/api/manual/download?format=html", timeout=10) as resp:
+            disp_html = resp.headers.get("Content-Disposition", "")
+            dl_html = resp.read().decode("utf-8")
+        self.assertIn("attachment", disp_html)
+        self.assertIn('data-manual-mode="offline"', dl_html)
+        self.assertIn("data:image/jpeg;base64,", dl_html)
+        self.assertNotIn('src="assets/', dl_html)
+        self.assertNotIn('src="/manual/assets/', dl_html)
+
+        with urlopen(f"{base}/api/manual/download?format=pdf", timeout=10) as resp:
+            disp_pdf = resp.headers.get("Content-Disposition", "")
+            ctype_pdf = resp.headers.get("Content-Type", "")
+            dl_pdf = resp.read()
+        self.assertIn("attachment", disp_pdf)
+        self.assertIn("application/pdf", ctype_pdf)
+        self.assertTrue(dl_pdf.startswith(b"%PDF-1."))
+        self.assertGreater(len(dl_pdf), 100_000)
+
 
 if __name__ == "__main__":
     unittest.main()

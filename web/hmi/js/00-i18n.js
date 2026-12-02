@@ -375,7 +375,12 @@ const I18N_DICT = {
     "nav.collapseRail": "收起为图标轨",
     "nav.expandRail": "展开完整导航",
     "nav.resizeTip": "拖动调整宽度 · 双击恢复默认",
-    "nav.dragSortTip": "按住拖动排序 (Alt+↑/↓)"
+    "nav.dragSortTip": "按住拖动排序 (Alt+↑/↓)",
+    "ui.manual": "说明书",
+    "ui.manualTip": "打开图文软件说明书（支持 HTML / PDF 下载）",
+    "ui.openManual": "在线软件说明书",
+    "ui.dlManualHtml": "下载说明书 (HTML)",
+    "ui.dlManualPdf": "下载说明书 (PDF)"
   },
   "en-US": {
     "app.title": "Qinling Microgrid AGC Console",
@@ -752,7 +757,12 @@ const I18N_DICT = {
     "nav.collapseRail": "Collapse to Rail",
     "nav.expandRail": "Expand Sidebar",
     "nav.resizeTip": "Drag to resize · Double-click to reset",
-    "nav.dragSortTip": "Drag to reorder (Alt+↑/↓)"
+    "nav.dragSortTip": "Drag to reorder (Alt+↑/↓)",
+    "ui.manual": "Manual",
+    "ui.manualTip": "Open User Manual (HTML / PDF download)",
+    "ui.openManual": "Online User Manual",
+    "ui.dlManualHtml": "Download Manual (HTML)",
+    "ui.dlManualPdf": "Download Manual (PDF)"
   },
   "ru-RU": {
     "app.title": "Консоль АРЧМ Циньлин",
@@ -1129,7 +1139,12 @@ const I18N_DICT = {
     "nav.collapseRail": "Свернуть в значки",
     "nav.expandRail": "Развернуть меню",
     "nav.resizeTip": "Тяните для ширины · Двойной клик сброс",
-    "nav.dragSortTip": "Перетащите для порядка (Alt+↑/↓)"
+    "nav.dragSortTip": "Перетащите для порядка (Alt+↑/↓)",
+    "ui.manual": "Справка",
+    "ui.manualTip": "Руководство пользователя (HTML / PDF)",
+    "ui.openManual": "Руководство онлайн",
+    "ui.dlManualHtml": "Скачать руководство (HTML)",
+    "ui.dlManualPdf": "Скачать руководство (PDF)"
   }
 };
 

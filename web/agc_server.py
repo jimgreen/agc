@@ -7,17 +7,19 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import gzip
 import json
 import mimetypes
 import os
+import re
 import socket
 import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -68,6 +70,36 @@ def _parse_bool(qs: Dict[str, list[str]], key: str, default: bool = False) -> bo
     return default
 
 
+def _build_standalone_manual_html(manual_dir: Path) -> bytes:
+    """将软件说明书 HTML 中的本地截图内联为 Base64 Data URI，生成单文件离线版。"""
+    index_path = manual_dir / "index.html"
+    if not index_path.is_file():
+        raise FileNotFoundError("未找到软件说明书 index.html")
+    html = index_path.read_text(encoding="utf-8")
+
+    def _replace_img_src(match: re.Match[str]) -> str:
+        attr_prefix, rel_url, attr_suffix = match.group(1), match.group(2), match.group(3)
+        clean_rel = rel_url.split("?", 1)[0].lstrip("/")
+        if clean_rel.startswith("manual/"):
+            clean_rel = clean_rel[len("manual/") :]
+        img_path = (manual_dir / clean_rel).resolve()
+        if not str(img_path).startswith(str(manual_dir.resolve())) or not img_path.is_file():
+            return match.group(0)
+        mime, _ = mimetypes.guess_type(str(img_path))
+        mime = mime or "image/png"
+        b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+        return f"{attr_prefix}data:{mime};base64,{b64}{attr_suffix}"
+
+    # 内联所有 <img src="assets/..."> 或 <img src="/manual/assets/...">
+    html = re.sub(
+        r'(\bsrc=["\'])((?:/manual/)?assets/[^"\']+)(["\'])',
+        _replace_img_src,
+        html,
+    )
+    html = html.replace('data-manual-mode="online"', 'data-manual-mode="offline"')
+    return html.encode("utf-8")
+
+
 def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
     resolved_static = static_dir.resolve()
 
@@ -85,12 +117,15 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
             *,
             cache_control: str = "no-store",
             etag: Optional[str] = None,
+            content_disposition: Optional[str] = None,
         ) -> None:
             accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
-            use_gzip = len(body) >= 512 and "gzip" in accept_enc
+            use_gzip = len(body) >= 512 and "gzip" in accept_enc and not content_type.startswith("application/pdf")
             out = gzip.compress(body, compresslevel=5) if use_gzip else body
             self.send_response(status)
             self.send_header("Content-Type", content_type)
+            if content_disposition:
+                self.send_header("Content-Disposition", content_disposition)
             if use_gzip:
                 self.send_header("Content-Encoding", "gzip")
                 self.send_header("Vary", "Accept-Encoding")
@@ -122,6 +157,8 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
         def _serve_static(self, rel_path: str) -> None:
             if rel_path in {"/", "/screen", "/wallboard"}:
                 clean = "index.html"
+            elif rel_path in {"/manual", "/manual/"}:
+                clean = "manual/index.html"
             else:
                 clean = rel_path.lstrip("/") or "index.html"
             candidate = (resolved_static / clean).resolve()
@@ -351,6 +388,42 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                             keyword=keyword,
                         )
                     )
+                    return
+
+                if path == "/api/manual/download":
+                    fmt = ((qs.get("format") or ["html"])[0] or "html").strip().lower()
+                    manual_dir = resolved_static / "manual"
+                    if fmt == "html":
+                        if not (manual_dir / "index.html").is_file():
+                            self._send_json({"ok": False, "error": "软件说明书尚未生成"}, HTTPStatus.NOT_FOUND)
+                            return
+                        standalone = _build_standalone_manual_html(manual_dir)
+                        cn_name = quote("秦岭微电网AGC控制系统软件说明书.html")
+                        disp = f'attachment; filename="qinling-agc-manual.html"; filename*=UTF-8\'\'{cn_name}'
+                        self._send_bytes(
+                            HTTPStatus.OK,
+                            standalone,
+                            "text/html; charset=utf-8",
+                            cache_control="no-cache",
+                            content_disposition=disp,
+                        )
+                        return
+                    if fmt == "pdf":
+                        pdf_path = manual_dir / "qinling-agc-manual.pdf"
+                        if not pdf_path.is_file():
+                            self._send_json({"ok": False, "error": "PDF 说明书尚未生成"}, HTTPStatus.NOT_FOUND)
+                            return
+                        cn_name = quote("秦岭微电网AGC控制系统软件说明书.pdf")
+                        disp = f'attachment; filename="qinling-agc-manual.pdf"; filename*=UTF-8\'\'{cn_name}'
+                        self._send_bytes(
+                            HTTPStatus.OK,
+                            pdf_path.read_bytes(),
+                            "application/pdf",
+                            cache_control="no-cache",
+                            content_disposition=disp,
+                        )
+                        return
+                    self._send_json({"ok": False, "error": f"不支持的说明书下载格式: {fmt}"}, HTTPStatus.BAD_REQUEST)
                     return
 
                 self._serve_static(path)

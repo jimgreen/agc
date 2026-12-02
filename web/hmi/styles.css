@@ -4979,6 +4979,42 @@ html[data-wallboard-immersive="true"] .panel-head h2 {
   padding: 6px 12px;
 }
 
+/* 顶栏软件说明书链接按钮与偏好菜单双格式下载入口 */
+.topbar-manual-link {
+  text-decoration: none;
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border-color));
+  background: color-mix(in srgb, var(--accent-soft) 58%, var(--bg-subtle));
+  color: var(--text-primary);
+}
+
+.topbar-manual-link .ui-ico {
+  color: var(--accent);
+}
+
+.topbar-manual-link:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+a.pop-menu-item {
+  text-decoration: none;
+}
+
+.prefs-manual-dl-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.pop-menu-item.is-compact-dl {
+  justify-content: center;
+  padding: 5px 6px;
+  font-size: 11.5px;
+  background: var(--bg-subtle);
+  border: var(--border);
+}
+
 
 
 

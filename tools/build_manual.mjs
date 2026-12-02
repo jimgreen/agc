@@ -1,0 +1,770 @@
+/**
+ * 秦岭微电网 AGC 控制系统软件说明书构建工具（实机高清操作截图采集 + 印刷级 PDF 渲染）
+ *
+ * 用法：
+ *   node tools/build_manual.mjs --capture   # 连接本地 8765 服务采集全部 44 张带步骤标注的高清截图
+ *   node tools/build_manual.mjs --pdf       # 将 web/hmi/manual/index.html 渲染为正式版 PDF
+ */
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, "..");
+const MANUAL_DIR = path.join(ROOT_DIR, "web", "hmi", "manual");
+const ASSETS_DIR = path.join(MANUAL_DIR, "assets");
+const BASE_URL = process.env.AGC_BASE_URL || "http://127.0.0.1:8765";
+
+function findBrowserBin() {
+  const candidates = [
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error("未找到本机 Chrome 或 Edge 可执行文件");
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function launchHeadlessCdp(port = 9234) {
+  const bin = findBrowserBin();
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "agc-manual-cdp-"));
+  const proc = spawn(
+    bin,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--hide-scrollbars",
+      "--window-size=1920,1080",
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${userDataDir}`,
+      "about:blank",
+    ],
+    { stdio: "ignore" }
+  );
+
+  let wsUrl = null;
+  for (let i = 0; i < 40; i++) {
+    await sleep(200);
+    try {
+      const list = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
+      const pageTarget = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+      if (pageTarget) {
+        wsUrl = pageTarget.webSocketDebuggerUrl;
+        break;
+      }
+    } catch (_e) {}
+  }
+  if (!wsUrl) {
+    proc.kill();
+    throw new Error("无头浏览器 CDP 端口连接超时");
+  }
+
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener("open", resolve, { once: true });
+    ws.addEventListener("error", reject, { once: true });
+  });
+
+  let seq = 1;
+  const pending = new Map();
+  ws.addEventListener("message", (ev) => {
+    const msg = JSON.parse(typeof ev.data === "string" ? ev.data : ev.data.toString());
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+      else resolve(msg.result);
+    }
+  });
+
+  const send = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = seq++;
+      pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+
+  const evalJs = async (expression) => {
+    const res = await send("Runtime.evaluate", {
+      expression: `(async () => { ${expression} })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(`JS Eval Error: ${res.exceptionDetails.text || JSON.stringify(res.exceptionDetails)}`);
+    }
+    return res.result?.value;
+  };
+
+  const close = async () => {
+    try { ws.close(); } catch (_e) {}
+    try { proc.kill(); } catch (_e) {}
+    await sleep(300);
+    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch (_e) {}
+  };
+
+  return { send, evalJs, close };
+}
+
+// 页面内可视化步骤标注辅助函数（在浏览器页面内注入执行）
+const INJECT_ANNOTATOR_SCRIPT = `
+window.__clearManualNotes = function () {
+  document.querySelectorAll('.__manual-note-layer').forEach((el) => el.remove());
+};
+window.__addManualNotes = function (items) {
+  window.__clearManualNotes();
+  if (!Array.isArray(items) || !items.length) return;
+  const layer = document.createElement('div');
+  layer.className = '__manual-note-layer';
+  layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;font-family:"Inter","Microsoft YaHei",sans-serif;';
+  items.forEach((it, idx) => {
+    const el = typeof it.sel === 'string' ? document.querySelector(it.sel) : null;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 1 || r.height <= 1) return;
+    const pad = it.pad ?? 4;
+    const color = it.color || '#FF4D4F';
+    const box = document.createElement('div');
+    const left = Math.max(2, r.left - pad);
+    const top = Math.max(2, r.top - pad);
+    const width = Math.min(window.innerWidth - left - 2, r.width + pad * 2);
+    const height = Math.min(window.innerHeight - top - 2, r.height + pad * 2);
+    box.style.cssText = [
+      'position:fixed',
+      'left:' + left + 'px',
+      'top:' + top + 'px',
+      'width:' + width + 'px',
+      'height:' + height + 'px',
+      'border:2.5px solid ' + color,
+      'border-radius:10px',
+      'box-shadow:0 0 0 3px rgba(255,77,79,0.22), 0 6px 18px rgba(0,0,0,0.38)',
+      'box-sizing:border-box'
+    ].join(';');
+    layer.appendChild(box);
+
+    if (it.text) {
+      const tag = document.createElement('div');
+      const num = it.num ?? (idx + 1);
+      tag.innerHTML = '<span style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:999px;background:#fff;color:' + color + ';font-weight:800;font-size:12px;margin-right:6px;flex-shrink:0;">' + num + '</span><span>' + it.text + '</span>';
+      tag.style.cssText = [
+        'position:fixed',
+        'display:inline-flex',
+        'align-items:center',
+        'padding:4px 11px 4px 6px',
+        'border-radius:999px',
+        'background:' + color,
+        'color:#fff',
+        'font-size:12.5px',
+        'font-weight:700',
+        'letter-spacing:0.01em',
+        'white-space:nowrap',
+        'box-shadow:0 6px 18px rgba(0,0,0,0.45), 0 0 0 1.5px rgba(255,255,255,0.65)',
+        'z-index:2147483647'
+      ].join(';');
+      layer.appendChild(tag);
+      const pos = it.pos || 'top';
+      let tx = left;
+      let ty = top - 32;
+      if (pos === 'bottom' || ty < 6) {
+        ty = Math.min(window.innerHeight - 32, top + height + 6);
+      }
+      if (pos === 'right') {
+        tx = Math.min(window.innerWidth - 260, left + width + 8);
+        ty = Math.max(6, top + Math.round((height - 28) / 2));
+      }
+      if (pos === 'left') {
+        tx = Math.max(6, left - (tag.offsetWidth || 180) - 8);
+        ty = Math.max(6, top + Math.round((height - 28) / 2));
+      }
+      if (pos === 'inside-top') {
+        tx = left + 8;
+        ty = top + 8;
+      }
+      tx = Math.max(6, Math.min(window.innerWidth - (tag.offsetWidth || 200) - 8, tx));
+      tag.style.left = tx + 'px';
+      tag.style.top = ty + 'px';
+    }
+  });
+  document.body.appendChild(layer);
+};
+`;
+
+async function captureAllScreenshots() {
+  fs.mkdirSync(ASSETS_DIR, { recursive: true });
+
+  // 先确保后端已执行过至少 2 次策略计算，使所有面板/趋势图数据丰满真实
+  await fetch(`${BASE_URL}/api/agc/environment`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "reset", recalculate: true }),
+  });
+  await fetch(`${BASE_URL}/api/agc/control`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "set_mode", loop_mode: "open" }),
+  });
+  await fetch(`${BASE_URL}/api/agc/control`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "calculate_once" }),
+  });
+
+  const cdp = await launchHeadlessCdp(9235);
+  try {
+    await cdp.send("Page.enable");
+    await cdp.send("Runtime.enable");
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1920,
+      height: 1080,
+      deviceScaleFactor: 1.25,
+      mobile: false,
+    });
+
+    await cdp.send("Page.navigate", { url: `${BASE_URL}/` });
+    await sleep(2400);
+    await cdp.evalJs(INJECT_ANNOTATOR_SCRIPT);
+
+    const shot = async (filename, notes = [], waitMs = 450) => {
+      await sleep(waitMs);
+      await cdp.evalJs(`
+        if (!window.__addManualNotes) { ${INJECT_ANNOTATOR_SCRIPT} }
+        window.__addManualNotes(${JSON.stringify(notes)});
+      `);
+      await sleep(160);
+      const { data } = await cdp.send("Page.captureScreenshot", {
+        format: "jpeg",
+        quality: 88,
+      });
+      const outPath = path.join(ASSETS_DIR, filename);
+      fs.writeFileSync(outPath, Buffer.from(data, "base64"));
+      await cdp.evalJs(`window.__clearManualNotes && window.__clearManualNotes();`);
+      console.log(`[Shot] ${filename} (${Math.round(Buffer.byteLength(data, "base64") / 1024)} KB)`);
+    };
+
+    // ==================== 第一部分：18 张全功能界面与弹窗总览图 ====================
+    // 1. 大屏主画面
+    await cdp.evalJs(`await switchPage('wallboard'); closeAllPopMenus(); closeFloatingSidebar(true);`);
+    await shot("01-wallboard-main.jpg", [
+      { sel: ".wb-kpi-strip", text: "全站 8 项核心运行 KPI 摘要条", pos: "bottom" },
+      { sel: ".wb-card-polar", text: "南极极端气象与源荷耦合舱", pos: "inside-top" },
+      { sel: ".wb-card-cockpit", text: "交直流与氢能闭环调控态势主图", pos: "inside-top" },
+      { sel: ".wb-card-rank", text: "本周期控制指令增减榜", pos: "inside-top" },
+    ], 700);
+
+    // 2. 顶栏与偏好菜单展开（展示说明书入口、下载入口、三语与 16 套主题）
+    await cdp.evalJs(`document.getElementById('prefsMenuBtn').click();`);
+    await shot("02-topbar-and-prefs.jpg", [
+      { sel: ".topbar-status-strip", text: "控制环路 · 运行态 · 周期 · 时钟", pos: "bottom" },
+      { sel: "#topbarManualLink", text: "在线图文说明书入口", pos: "bottom" },
+      { sel: "#topbarEmergencyStopBtn", text: "一键紧急停控 (E-Stop)", pos: "bottom" },
+      { sel: "#prefsPopover", text: "三语切换 · 16 套风格 · 说明书 HTML/PDF 下载", pos: "left" },
+    ], 450);
+    await cdp.evalJs(`closeAllPopMenus();`);
+
+    // 3. 高质感侧边栏（内嵌展开态）
+    await cdp.evalJs(`await switchPage('overview'); setSidebarMode('embed', true); setSidebarRail(false, true);`);
+    await shot("03-sidebar-expanded.jpg", [
+      { sel: "#appSidebar", text: "三组手风琴导航 + GPU 滑动指示器", pos: "right" },
+      { sel: "#sidebarModeGroup", text: "悬浮 / 内嵌双模式切换", pos: "right" },
+      { sel: "#sidebarRailToggle", text: "一键收起为 56px 紧凑图标轨", pos: "right" },
+    ], 600);
+
+    // 4. 侧边栏 56px 图标轨 + 脱离文档流浮出子菜单
+    await cdp.evalJs(`
+      setSidebarRail(true, true);
+      await new Promise(r => setTimeout(r, 300));
+      const grp = document.querySelector('.nav-acc-group[data-acc-group="dispatch"]');
+      openSidebarFlyout(grp, grp.querySelector('.nav-acc-head'));
+    `);
+    await shot("04-sidebar-rail-flyout.jpg", [
+      { sel: "#appSidebar", text: "56px 紧凑图标轨（居中防抖）", pos: "right" },
+      { sel: "#sidebarFlyout", text: "脱离文档流防裁切浮出子菜单 (Flyout)", pos: "right" },
+    ], 350);
+    await cdp.evalJs(`hideSidebarFlyout(true); setSidebarRail(false, true); setSidebarMode('float', true); closeFloatingSidebar(true);`);
+
+    // 5. 浅色主题（云雾青瓷）与多语言展示
+    await cdp.evalJs(`applyThemeChoice('celestial-mist', false);`);
+    await shot("05-theme-light-mist.jpg", [
+      { sel: ".overview-kpi-bar", text: "浅色主题（云雾青瓷）高对比自适应渲染", pos: "bottom" },
+      { sel: ".energy-flow-panel", text: "SVG 潮流图与左右卡片自动适配浅色令牌", pos: "inside-top" },
+    ], 550);
+    await cdp.evalJs(`applyThemeChoice('celestial-aurora', false);`);
+
+    // 6. 主页左中右对称三栏全景
+    await cdp.evalJs(`document.querySelector('#ovBottomTabs button[data-ov-tab="summary"]').click();`);
+    await shot("06-overview-three-col.jpg", [
+      { sel: ".overview-kpi-bar", text: "单行 8 栏：5 项电功率 + 3 项实时气象", pos: "bottom" },
+      { sel: ".overview-left-panel", text: "左栏：直流与氢能 5 维指标卡（点击下钻）", pos: "inside-top" },
+      { sel: ".energy-flow-panel", text: "中栏：交直流与氢能全景动态潮流图", pos: "inside-top" },
+      { sel: ".overview-env-panel", text: "右栏：交流与通道 5 维镜像指标卡", pos: "inside-top" },
+      { sel: ".overview-bottom-panel", text: "底栏：决策摘要 / 变动指令 / 协同趋势三标签", pos: "inside-top" },
+    ], 500);
+
+    // 7. 主页底部协同趋势标签页
+    await cdp.evalJs(`document.querySelector('#ovBottomTabs button[data-ov-tab="trend"]').click();`);
+    await shot("07-overview-cmd-and-trend.jpg", [
+      { sel: "#ovBottomTabs", text: "切换至「源荷储实时协同趋势」分页", pos: "top" },
+      { sel: "#ovTrendHeadTools", text: "双轴图例与 15min / 1h / 6h 时间窗", pos: "top" },
+      { sel: "#ovPaneTrend", text: "全宽双轴实时功率与 SOC 趋势曲线", pos: "inside-top" },
+    ], 500);
+    await cdp.evalJs(`document.querySelector('#ovBottomTabs button[data-ov-tab="summary"]').click();`);
+
+    // 8. AGC 控制决策核心页
+    await cdp.evalJs(`await switchPage('agc-control');`);
+    await shot("08-agc-control-main.jpg", [
+      { sel: ".agc-ctrl-panel", text: "运行控制舱（自动启停 / 单次计算 / 预演 / 开闭环）", pos: "inside-top" },
+      { sel: "#agcMetricTabs", text: "10 大设备分类策略指令分页与仅看变动筛选", pos: "bottom" },
+      { sel: "#agcDetailPaneTrend", text: "多序列综合运行趋势与控制日志双视图", pos: "inside-top" },
+    ], 700);
+
+    // 9. 控制参数弹窗
+    await cdp.evalJs(`document.getElementById('openAgcParamsBtn').click();`);
+    await shot("09-agc-params-dialog.jpg", [
+      { sel: "#agcPresetSelect", text: "内置 3 套策略预设模板一键载入", pos: "bottom" },
+      { sel: "#agcParamTabs", text: "运行步长 / 储能保护 / 氢能 / 优化器四维分组", pos: "bottom" },
+      { sel: "#saveAgcParamsBtn", text: "保存并持久化整定参数", pos: "top" },
+    ], 450);
+    await cdp.evalJs(`document.getElementById('agcParamsDialog').close();`);
+
+    // 10. 储能 SOC 降额折线编辑器弹窗
+    await cdp.evalJs(`document.getElementById('openDeratingQuickBtn').click();`);
+    await shot("10-derating-dialog.jpg", [
+      { sel: "#deratingPreviewCanvas", text: "充放电功率上限折线实时可视化预览", pos: "bottom" },
+      { sel: "[data-add-derate='chargeDeratingBody']", text: "点击新增自定义 SOC 折点", pos: "top" },
+      { sel: "#saveDeratingBtn", text: "校验单调性并保存降额曲线", pos: "top" },
+    ], 450);
+    await cdp.evalJs(`document.getElementById('deratingDialog').close();`);
+
+    // 11. 受控设备配置工作台
+    await cdp.evalJs(`await switchPage('device-config');`);
+    await shot("11-device-config-main.jpg", [
+      { sel: ".devcfg-topbar", text: "设备组筛选 · 状态统计胶囊 · 保存配置主按钮", pos: "bottom" },
+      { sel: "#devCfgTableWrap", text: "29 台设备无边框内嵌编辑（模式 / 上下限 / 步长 / 死区）", pos: "inside-top" },
+      { sel: ".devcfg-curve-panel", text: "96 点（15m 粒度）预设曲线涂抹与剪贴板粘贴编辑器", pos: "inside-top" },
+    ], 750);
+
+    // 12. 设备配置批量与整站 JSON 方案菜单
+    await cdp.evalJs(`document.querySelector('[data-pop-trigger="devCfgBatchPop"]')?.click();`);
+    await shot("12-device-config-batch.jpg", [
+      { sel: "#devCfgBatchPop", text: "批量切换状态 · 批量步长死区 · 整站 JSON 方案导入/导出", pos: "left" },
+    ], 350);
+    await cdp.evalJs(`closeAllPopMenus();`);
+
+    // 13. 秦岭站一次接线图交互页
+    await cdp.evalJs(`await switchPage('diagram'); await new Promise(r => setTimeout(r, 800)); fitDiagramToViewport();`);
+    await shot("13-diagram-interactive.jpg", [
+      { sel: ".diagram-toolbar", text: "无级缩放 · 自适应居中 · 潮流箭头与遥测标签图层", pos: "bottom" },
+      { sel: "#diagramViewport", text: "秦岭站真实 SVG 拓扑（滚轮缩放 / 拖拽平移 / 点击设备操控）", pos: "inside-top" },
+    ], 600);
+
+    // 14. 电网模型浏览器
+    await cdp.evalJs(`await switchPage('model');`);
+    await shot("14-model-browser.jpg", [
+      { sel: "#modelTreeList", text: "设备类型分类导航树与统计计数", pos: "right" },
+      { sel: "#modelParamTable", text: "设备静态额定容量、母线归属与模型参数明细", pos: "inside-top" },
+    ], 600);
+
+    // 15. 实时量测监控与单点曲线页
+    await cdp.evalJs(`
+      await switchPage('measurements');
+      await new Promise(r => setTimeout(r, 400));
+      document.querySelector('#measTableWrap tbody tr')?.click();
+    `);
+    await shot("15-measurements-page.jpg", [
+      { sel: "#measTreeList", text: "按设备类型或单台设备过滤测点", pos: "right" },
+      { sel: "#measAbnormalOnly", text: "一键仅看坏数据/越限异常量测", pos: "bottom" },
+      { sel: "#measTraceCanvas", text: "点击任意测点行实时联动绘制历史轨迹", pos: "inside-top" },
+    ], 600);
+
+    // 16. 控制指令台账页
+    await cdp.evalJs(`await switchPage('commands');`);
+    await shot("16-commands-page.jpg", [
+      { sel: "#cmdKindTabs", text: "遥调 (YT) / 遥控 (YK) 双通道台账切换", pos: "bottom" },
+      { sel: "#openManualCmdTopBtn", text: "常驻人工操作下发入口", pos: "bottom" },
+      { sel: "#cmdTableWrap", text: "自动与人工指令下发记录、回执确认与轨迹追踪", pos: "inside-top" },
+    ], 600);
+
+    // 17. 多维曲线查询与单设备审计页
+    await cdp.evalJs(`await switchPage('curves');`);
+    await shot("17-curves-audit-page.jpg", [
+      { sel: "#curveModeGroup", text: "系统汇总曲线 ⇄ 单设备指令跟踪审计双模式", pos: "bottom" },
+      { sel: "#curveMetricList", text: "多指标自由勾选叠加对比", pos: "right" },
+      { sel: "#curveQueryCanvas", text: "高精度双轴交互趋势图与下方采样数据表", pos: "inside-top" },
+    ], 600);
+
+    // 18. 运行日志叠加系统运行参数弹窗
+    await cdp.evalJs(`
+      await switchPage('history');
+      await new Promise(r => setTimeout(r, 400));
+      document.getElementById('openSystemSettingsBtn').click();
+    `);
+    await shot("18-history-and-sysset.jpg", [
+      { sel: "#sysSetTabs", text: "后台运行留存保护 / WEB 前端参数双标签", pos: "bottom" },
+      { sel: "#systemSettingsDialog .data-table", text: "刷新周期 · 帧超时 · 回执故障自动退开环阈值", pos: "right" },
+      { sel: "#pruneHistoryNowBtn", text: "一键立即清理过期历史数据", pos: "top" },
+    ], 550);
+    await cdp.evalJs(`document.getElementById('systemSettingsDialog').close();`);
+
+    // ==================== 第二部分：8 大实战示例教学（每一步配专属带编号操作截图，共 26 张） ====================
+
+    // ---------- 示例教学 1：日常接班巡检、开环单次试算与安全切入闭环运行（4 步） ----------
+    await cdp.evalJs(`await switchPage('overview');`);
+    await shot("tut1-step1.jpg", [
+      { sel: ".conn-line", num: 1, text: "确认连接状态「在线 · qinling」无断联告警", pos: "bottom" },
+      { sel: ".overview-kpi-bar", num: 2, text: "巡检全站负荷、绿电占比与实时风速/光照/气温", pos: "bottom" },
+      { sel: "#ovCardDcBess", num: 3, text: "核查交直流储能 SOC 均处于绿色安全带内", pos: "right" },
+    ], 500);
+
+    await cdp.evalJs(`document.getElementById('ovQuickCalcBtn').click();`);
+    await shot("tut1-step2.jpg", [
+      { sel: "#ovQuickCalcBtn", num: 1, text: "点击「单次计算」在开环模式下执行安全试算", pos: "bottom" },
+      { sel: "#ovDecisionList", num: 2, text: "在底部摘要核查新能源、柴发、储能与氢能本拍分配结论", pos: "top" },
+    ], 900);
+
+    await cdp.evalJs(`
+      await switchPage('agc-control');
+      await new Promise(r => setTimeout(r, 400));
+      document.querySelector('#agcLoopModeGroup button[data-loop-mode="closed"]')?.click();
+    `);
+    await shot("tut1-step3.jpg", [
+      { sel: "#agcLoopModeGroup", num: 1, text: "试算无误后将控制方式由「开环」切换为「闭环」", pos: "bottom" },
+      { sel: "#agcAutoToggleBtn", num: 2, text: "点击「启动实时控制」投入周期自动闭环下发", pos: "bottom" },
+      { sel: "#agcMetricTableWrap", num: 3, text: "实时监盘各分类设备实际值向目标值收敛情况", pos: "inside-top" },
+    ], 650);
+
+    await cdp.evalJs(`document.getElementById('topbarEmergencyStopBtn').click();`);
+    await shot("tut1-step4.jpg", [
+      { sel: "#topbarEmergencyStopBtn", num: 1, text: "遇突发异常时点击顶栏常驻「紧急停控」按钮", pos: "bottom" },
+      { sel: "#dangerConfirmDialog .modal-card", num: 2, text: "弹出高危确认框，点击「确认执行」立即停自动并退回开环", pos: "left" },
+    ], 450);
+    await cdp.evalJs(`document.getElementById('dangerOkBtn')?.click();`);
+    await sleep(500);
+
+    // ---------- 示例教学 2：南极下降暴风雪（风速 ≥35 m/s 切出保护）极端工况沙盘仿真（3 步） ----------
+    await cdp.evalJs(`
+      await switchPage('wallboard');
+      await new Promise(r => setTimeout(r, 450));
+      const sel = document.getElementById('wbEnvPresetSelect');
+      if (sel) { sel.value = 'katabatic_blizzard'; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+    `);
+    await shot("tut2-step1.jpg", [
+      { sel: "#wbEnvPresetSelect", num: 1, text: "在工况下拉框选择「下降暴风雪 · 切出保护 ≥35m/s」", pos: "bottom" },
+      { sel: ".wb-polar-table", num: 2, text: "自动填入暴风雪参数：风速 36.5 m/s、气温 -28°C、覆冰 25%", pos: "right" },
+    ], 500);
+
+    await cdp.evalJs(`document.getElementById('wbApplyEnvBtn')?.click();`);
+    await shot("tut2-step2.jpg", [
+      { sel: "#wbApplyEnvBtn", num: 1, text: "点击「应用并计算」触发南极多物理场耦合求解", pos: "bottom" },
+      { sel: "#wbEnvSourceBadge", num: 2, text: "状态徽章切换为「仿真覆写」", pos: "bottom" },
+      { sel: ".wb-coupling-strip", num: 3, text: "风电触发 ≥35m/s 大风切出保护（可发率降至 0%）", pos: "top" },
+    ], 950);
+
+    await shot("tut2-step3.jpg", [
+      { sel: "#wbCockpitSvg", num: 1, text: "观察态势主图：风电停机归零，柴发与储能平滑接力保供", pos: "inside-top" },
+      { sel: "#wbDecisionStream", num: 2, text: "在右侧决策流核验暴风雪保供调度说明", pos: "top" },
+      { sel: "#wbEnvResetBtn", num: 3, text: "演练结束后点击「复位」一键恢复 SCADA 实测数据", pos: "bottom" },
+    ], 450);
+    await cdp.evalJs(`document.getElementById('wbEnvResetBtn')?.click();`);
+    await sleep(700);
+
+    // ---------- 示例教学 3：批量粘贴 96 点计划曲线并将机组投入「跟踪」模式（4 步） ----------
+    await cdp.evalJs(`
+      await switchPage('device-config');
+      await new Promise(r => setTimeout(r, 500));
+      const pvRow = Array.from(document.querySelectorAll('#devCfgTableWrap tbody tr')).find(tr => tr.textContent.includes('PV') || tr.textContent.includes('光伏')) || document.querySelector('#devCfgTableWrap tbody tr');
+      pvRow?.click();
+    `);
+    await shot("tut3-step1.jpg", [
+      { sel: "#dcGroupSelect", num: 1, text: "可按设备组筛选定位目标光伏或储能机组", pos: "bottom" },
+      { sel: "#devCfgTableWrap tbody tr.is-selected, #devCfgTableWrap tbody tr:first-child", num: 2, text: "点击选中目标设备行，右侧自动载入其 96 点预设曲线", pos: "bottom" },
+    ], 500);
+
+    await cdp.evalJs(`
+      const tpl = document.getElementById('dcCurveTemplateSelect');
+      if (tpl) { tpl.value = 'pv_bell'; tpl.dispatchEvent(new Event('change', { bubbles: true })); }
+    `);
+    await shot("tut3-step2.jpg", [
+      { sel: "#dcCurveTemplateSelect", num: 1, text: "选择「光伏钟形」模板（或在下方表格按 Ctrl+V 粘贴 Excel 列）", pos: "bottom" },
+      { sel: "#dcCurveCanvas", num: 2, text: "支持在曲线画布直接按住鼠标涂抹微调各时段功率", pos: "inside-top" },
+      { sel: "#dcCurveSavedBadge", num: 3, text: "未落盘前显示「草稿」提示徽章", pos: "bottom" },
+    ], 500);
+
+    await cdp.evalJs(`
+      document.getElementById('dcSaveCurveBtn')?.click();
+      await new Promise(r => setTimeout(r, 450));
+      const selRow = document.querySelector('#devCfgTableWrap tbody tr.is-selected') || document.querySelector('#devCfgTableWrap tbody tr');
+      const stSel = selRow?.querySelector('select[data-dc-field="control_state"]');
+      if (stSel) { stSel.value = 'track'; stSel.dispatchEvent(new Event('change', { bubbles: true })); }
+    `);
+    await shot("tut3-step3.jpg", [
+      { sel: "#dcSaveCurveBtn", num: 1, text: "点击「保存曲线」将 96 点计划写入数据库", pos: "bottom" },
+      { sel: "#devCfgTableWrap tbody tr.is-selected, #devCfgTableWrap tbody tr:first-child", num: 2, text: "将该行「控制状态」无缝下拉切换为「跟踪 (Track)」", pos: "bottom" },
+      { sel: "#devCfgSaveBtn", num: 3, text: "点击左上角「保存配置」使跟踪状态生效", pos: "bottom" },
+    ], 500);
+
+    // 恢复为 closed 保持干净，但先保存一次演示再还原
+    await cdp.evalJs(`
+      document.getElementById('devCfgSaveBtn')?.click();
+      await new Promise(r => setTimeout(r, 500));
+      await switchPage('agc-control');
+      document.getElementById('agcCalcOnceBtn')?.click();
+    `);
+    await shot("tut3-step4.jpg", [
+      { sel: "#dcStatTrack, #agcMetricTabs", num: 1, text: "切至「AGC 控制」点击单次计算验证跟踪效果", pos: "bottom" },
+      { sel: "#agcMetricTableWrap", num: 2, text: "跟踪态机组严格按当前 15 分钟计划值出力，其余闭环机组自动消纳差额", pos: "inside-top" },
+    ], 850);
+    // 复原设备状态为 closed
+    await cdp.evalJs(`
+      await switchPage('device-config');
+      await new Promise(r => setTimeout(r, 350));
+      document.querySelectorAll('select[data-dc-field="control_state"]').forEach(s => {
+        if (s.value !== 'closed') { s.value = 'closed'; s.dispatchEvent(new Event('change', { bubbles: true })); }
+      });
+      document.getElementById('devCfgSaveBtn')?.click();
+    `);
+    await sleep(450);
+
+    // ---------- 示例教学 4：整定储能 SOC 降额折线并通过「策略预演」零风险核验（3 步） ----------
+    await cdp.evalJs(`
+      await switchPage('agc-control');
+      await new Promise(r => setTimeout(r, 400));
+      document.getElementById('openDeratingQuickBtn')?.click();
+    `);
+    await shot("tut4-step1.jpg", [
+      { sel: "#openDeratingQuickBtn", num: 1, text: "在运行控制舱点击「降额曲线」打开折线编辑器", pos: "bottom" },
+      { sel: "#chargeDeratingBody", num: 2, text: "按 SOC 区间精细整定充/放电最大功率百分比折点", pos: "right" },
+      { sel: "#saveDeratingBtn", num: 3, text: "预览双折线平滑无误后点击「保存」", pos: "top" },
+    ], 450);
+    await cdp.evalJs(`document.getElementById('deratingDialog')?.close(); document.getElementById('openAgcParamsBtn')?.click();`);
+    await sleep(250);
+    await cdp.evalJs(`document.querySelector('#agcParamTabs button[data-ptab="protection"]')?.click();`);
+    await shot("tut4-step2.jpg", [
+      { sel: "#agcParamTabs button[data-ptab='protection']", num: 1, text: "在控制参数弹窗切至「储能与安全保护」标签页", pos: "bottom" },
+      { sel: "#agcParamsDialog .param-pane.is-active", num: 2, text: "核对 SOC 上下限、死区及构网/柴发最小负载护栏参数", pos: "right" },
+    ], 400);
+    await cdp.evalJs(`document.getElementById('agcParamsDialog')?.close(); document.getElementById('agcPreviewBtn')?.click();`);
+    await shot("tut4-step3.jpg", [
+      { sel: "#agcPreviewBtn", num: 1, text: "点击「策略预演」执行纯内存试算（零写库 · 零四遥下发）", pos: "bottom" },
+      { sel: "#agcMetricTableWrap", num: 2, text: "在策略表中安全审阅预演目标值与当前实测的差值", pos: "inside-top" },
+    ], 850);
+    await cdp.evalJs(`document.getElementById('agcExitSpecialModeBtn')?.click();`);
+
+    // ---------- 示例教学 5：在一次接线图定位机组并执行人工遥调下发（3 步） ----------
+    await cdp.evalJs(`
+      await switchPage('diagram');
+      await new Promise(r => setTimeout(r, 700));
+      fitDiagramToViewport();
+    `);
+    await shot("tut5-step1.jpg", [
+      { sel: "#diagramFitBtn", num: 1, text: "进入接线图点击「自适应」或滚轮缩放定位目标母线区域", pos: "bottom" },
+      { sel: "[data-pop-trigger='diagLayerPop']", num: 2, text: "确认已开启「潮流箭头」与「遥测数值标签」叠加图层", pos: "bottom" },
+    ], 450);
+
+    await cdp.evalJs(`
+      const devNode = document.querySelector('#diagramStage .svg-device-clickable') || document.querySelector('#diagramStage [data-dev-key]');
+      if (devNode) devNode.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    `);
+    await shot("tut5-step2.jpg", [
+      { sel: "#diagramDeviceDialog .modal-card", num: 1, text: "点击图元弹出设备实时遥测卡，核查当前有功与开关状态", pos: "left" },
+      { sel: "#diagCardActions", num: 2, text: "点击底部「人工遥调 / 遥控」快捷操作按钮", pos: "top" },
+    ], 450);
+
+    await cdp.evalJs(`
+      const actBtn = document.querySelector('#diagCardActions button');
+      if (actBtn) actBtn.click();
+      else {
+        document.getElementById('diagramDeviceDialog')?.close();
+        await switchPage('commands');
+        document.getElementById('openManualCmdTopBtn')?.click();
+      }
+    `);
+    await shot("tut5-step3.jpg", [
+      { sel: "#manualCmdDialog .modal-card", num: 1, text: "核对设备、测点及「允许量程」安全上下限", pos: "left" },
+      { sel: "#mcYtBox, #mcYkBox", num: 2, text: "输入目标设定值（或使用 0 / -10% / +10% 快捷微调）", pos: "right" },
+      { sel: "#mcConfirmBtn", num: 3, text: "点击「确认下发」经二次安全确认后写入四遥下发通道", pos: "top" },
+    ], 450);
+    await cdp.evalJs(`document.getElementById('manualCmdDialog')?.close(); document.getElementById('diagramDeviceDialog')?.close();`);
+
+    // ---------- 示例教学 6：在「控制指令」台账执行人工遥控（YK）与回执追踪（3 步） ----------
+    await cdp.evalJs(`
+      await switchPage('commands');
+      await new Promise(r => setTimeout(r, 450));
+      document.querySelector('#cmdKindTabs button[data-cmd-kind="yk"]')?.click();
+    `);
+    await shot("tut6-step1.jpg", [
+      { sel: "#cmdKindTabs", num: 1, text: "在控制指令页切换至「遥控 (YK)」分栏", pos: "bottom" },
+      { sel: "#openManualCmdTopBtn", num: 2, text: "点击工具栏常驻「人工操作」按钮", pos: "bottom" },
+    ], 450);
+
+    await cdp.evalJs(`document.getElementById('openManualCmdTopBtn')?.click();`);
+    await shot("tut6-step2.jpg", [
+      { sel: "#mcPickerBox", num: 1, text: "从下拉列表选择需要操控的目标遥控开关测点", pos: "left" },
+      { sel: "#mcYkSelect, #mcYtInput", num: 2, text: "设定目标分合闸状态或定值", pos: "right" },
+      { sel: "#mcConfirmBtn", num: 3, text: "点击「确认下发」触发安全确认闭环", pos: "top" },
+    ], 450);
+    await cdp.evalJs(`
+      document.getElementById('manualCmdDialog')?.close();
+      document.querySelector('#cmdKindTabs button[data-cmd-kind="yt"]')?.click();
+      await new Promise(r => setTimeout(r, 300));
+      document.querySelector('#cmdTableWrap tbody tr')?.click();
+    `);
+    await shot("tut6-step3.jpg", [
+      { sel: "#cmdOriginFilter", num: 1, text: "可按「全部 / 自动 / 人工」筛选指令来源", pos: "bottom" },
+      { sel: "#cmdTableWrap", num: 2, text: "点击任意指令行查看下发时刻、目标值与回执确认状态", pos: "inside-top" },
+      { sel: "#cmdTraceCanvas", num: 3, text: "在右侧同步审阅该测点历史下发轨迹曲线", pos: "inside-top" },
+    ], 500);
+
+    // ---------- 示例教学 7：单设备“指令 vs 实际出力”偏差审计与历史周期回放（3 步） ----------
+    await cdp.evalJs(`
+      await switchPage('curves');
+      await new Promise(r => setTimeout(r, 450));
+      document.querySelector('#curveModeGroup button[data-curve-mode="device"]')?.click();
+    `);
+    await shot("tut7-step1.jpg", [
+      { sel: "#curveModeGroup", num: 1, text: "在曲线查询页将顶部模式切换为「单设备审计」", pos: "bottom" },
+      { sel: "#curveMetricList", num: 2, text: "在左侧设备清单中点选需要审计的受控机组", pos: "right" },
+    ], 650);
+
+    await shot("tut7-step2.jpg", [
+      { sel: "#curveTrackingStats", num: 1, text: "自动计算平均偏差、最大偏差与跟踪合格率统计徽标", pos: "bottom" },
+      { sel: "#curveQueryCanvas", num: 2, text: "双线叠加比对「AGC 目标设定曲线」与「SCADA 实测出力曲线」", pos: "inside-top" },
+      { sel: "#exportCurveCsvBtn, .chart-toolbar", num: 3, text: "支持切换时间窗或一键导出审计数据 CSV 报表", pos: "bottom" },
+    ], 450);
+
+    await cdp.evalJs(`
+      await switchPage('agc-control');
+      await new Promise(r => setTimeout(r, 450));
+      document.getElementById('agcCyclePrevBtn')?.click();
+    `);
+    await shot("tut7-step3.jpg", [
+      { sel: ".pill-ctrl-group", num: 1, text: "在 AGC 控制页点击「◀ / ▶」回溯定位历史控制周期断面", pos: "bottom" },
+      { sel: "#agcCycleLatestBtn, #agcExitSpecialModeBtn", num: 2, text: "核查完毕点击「最新 / 返回实时」恢复在线监盘", pos: "bottom" },
+    ], 600);
+    await cdp.evalJs(`document.getElementById('agcCycleLatestBtn')?.click();`);
+
+    // ---------- 示例教学 8：整站方案 JSON 备份迁移、三语主题切换与历史库瘦身（3 步） ----------
+    await cdp.evalJs(`
+      await switchPage('device-config');
+      await new Promise(r => setTimeout(r, 450));
+      document.querySelector('[data-pop-trigger="devCfgBatchPop"]')?.click();
+    `);
+    await shot("tut8-step1.jpg", [
+      { sel: "[data-pop-trigger='devCfgBatchPop']", num: 1, text: "在设备配置页点击「批量与方案 ▾」收纳菜单", pos: "bottom" },
+      { sel: "#devCfgExportJsonBtn", num: 2, text: "点击「导出方案 JSON」一键备份整站 29 台设备配置与 96 点曲线", pos: "left" },
+      { sel: "#devCfgImportJsonBtn", num: 3, text: "跨环境迁移或班组交接时点击「导入方案 JSON」一键恢复", pos: "left" },
+    ], 400);
+    await cdp.evalJs(`closeAllPopMenus(); await switchPage('overview'); document.getElementById('prefsMenuBtn')?.click();`);
+
+    await shot("tut8-step2.jpg", [
+      { sel: "#langSegmented", num: 1, text: "一键实时切换「中文 / EN / RU」三语界面", pos: "left" },
+      { sel: "#themePopover", num: 2, text: "按日间办公或夜间值守需求切换 16 套柔和极光/深浅主题", pos: "left" },
+      { sel: ".prefs-manual-dl-row", num: 3, text: "随时离线下载 HTML 单文件或 PDF 印刷版软件说明书", pos: "left" },
+    ], 400);
+
+    await cdp.evalJs(`document.getElementById('openSystemSettingsBtn')?.click();`);
+    await shot("tut8-step3.jpg", [
+      { sel: "#inpRetentionDays", num: 1, text: "配置历史趋势与策略留存天数（如 30 天 / 90 天）", pos: "right" },
+      { sel: "#pruneHistoryNowBtn", num: 2, text: "点击「立即清理历史」按留存策略即时压缩清理过期记录", pos: "top" },
+      { sel: "#saveBackendParamsBtn", num: 3, text: "点击「保存」持久化系统后台运行参数", pos: "top" },
+    ], 450);
+    await cdp.evalJs(`document.getElementById('systemSettingsDialog')?.close();`);
+  } finally {
+    await cdp.close();
+    // 最终兜底确保服务处于干净开环与实测环境
+    await fetch(`${BASE_URL}/api/agc/environment`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reset", recalculate: true }),
+    }).catch(() => {});
+    await fetch(`${BASE_URL}/api/agc/control`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "stop" }),
+    }).catch(() => {});
+    await fetch(`${BASE_URL}/api/agc/control`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "set_mode", loop_mode: "open" }),
+    }).catch(() => {});
+  }
+}
+
+async function renderManualPdf() {
+  const manualHtmlPath = path.join(MANUAL_DIR, "index.html");
+  if (!fs.existsSync(manualHtmlPath)) {
+    throw new Error(`未找到说明书文件: ${manualHtmlPath}`);
+  }
+  const cdp = await launchHeadlessCdp(9236);
+  try {
+    await cdp.send("Page.enable");
+    await cdp.send("Runtime.enable");
+    await cdp.send("Page.navigate", { url: `${BASE_URL}/manual?print=1` });
+    await sleep(2200);
+    // 解除懒加载以确保全部 44 张截图在 PDF 导出前 100% 解码完成
+    await cdp.evalJs(`
+      document.documentElement.dataset.theme = 'light';
+      const imgs = Array.from(document.querySelectorAll('figure.doc-shot img'));
+      imgs.forEach(img => { img.loading = 'eager'; });
+      window.scrollTo(0, document.body.scrollHeight);
+      await new Promise(r => setTimeout(r, 400));
+      window.scrollTo(0, 0);
+      await Promise.all(imgs.map(img => {
+        if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+        return new Promise(res => {
+          const timer = setTimeout(res, 5000);
+          img.onload = () => { clearTimeout(timer); res(); };
+          img.onerror = () => { clearTimeout(timer); res(); };
+        });
+      }));
+    `);
+    await sleep(500);
+
+    const { data } = await cdp.send("Page.printToPDF", {
+      printBackground: true,
+      landscape: false,
+      paperWidth: 8.27,   // A4 宽 (inch)
+      paperHeight: 11.69, // A4 高 (inch)
+      marginTop: 0.52,
+      marginBottom: 0.56,
+      marginLeft: 0.48,
+      marginRight: 0.48,
+      displayHeaderFooter: true,
+      headerTemplate: `
+        <div style="width:100%;font-size:8.5px;color:#64748b;padding:0 36px;display:flex;justify-content:space-between;font-family:'Microsoft YaHei',sans-serif;">
+          <span>中国南极秦岭站交直流混合氢能微电网 AGC 控制系统 · 软件说明书</span>
+          <span>版本 v2.0</span>
+        </div>`,
+      footerTemplate: `
+        <div style="width:100%;font-size:8.5px;color:#64748b;padding:0 36px;display:flex;justify-content:space-between;font-family:'Microsoft YaHei',sans-serif;">
+          <span>秦岭站微电网能量管理与自动发电控制平台</span>
+          <span>第 <span class="pageNumber"></span> / <span class="totalPages"></span> 页</span>
+        </div>`,
+      generateTaggedPDF: true,
+      generateDocumentOutline: true,
+    });
+
+    const outPdf = path.join(MANUAL_DIR, "qinling-agc-manual.pdf");
+    fs.writeFileSync(outPdf, Buffer.from(data, "base64"));
+    const sizeMb = (fs.statSync(outPdf).size / (1024 * 1024)).toFixed(2);
+    console.log(`[PDF] 已生成正式版 PDF: ${outPdf} (${sizeMb} MB)`);
+  } finally {
+    await cdp.close();
+  }
+}
+
+const args = new Set(process.argv.slice(2));
+if (args.has("--capture") || args.size === 0) {
+  await captureAllScreenshots();
+}
+if (args.has("--pdf")) {
+  await renderManualPdf();
+}
