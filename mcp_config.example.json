@@ -1,0 +1,24 @@
+{
+  "mcpServers": {
+    "qinling-agc-http": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "description": "推荐方式：直连主 AGC Web 服务内置的 Streamable HTTP MCP 端点（同时兼容 /api/mcp）"
+    },
+    "qinling-agc-stdio": {
+      "command": "python",
+      "args": [
+        "-X",
+        "utf8",
+        "d:/codex/agc/run_agc_mcp.py",
+        "--transport",
+        "stdio",
+        "--mode",
+        "auto",
+        "--base-url",
+        "http://127.0.0.1:8765"
+      ],
+      "description": "可选兼容方式：本地 stdio 模式，自动优先代理到 8765 在线服务，离线自动回退内嵌引擎"
+    }
+  }
+}

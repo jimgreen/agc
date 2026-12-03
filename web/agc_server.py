@@ -132,13 +132,72 @@ def _get_cached_standalone_manual_html(manual_dir: Path) -> Tuple[bytes, bytes]:
 
 
 def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
+    from agc_mcp import AGCBackendBridge, AGCMcpServer, SUPPORTED_PROTOCOL_VERSIONS
+
     resolved_static = static_dir.resolve()
+    mcp_server = AGCMcpServer(AGCBackendBridge(service=service))
+    mcp_paths = {"/mcp", "/api/mcp"}
 
     class AGCHttpHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
+
+        def _send_mcp_cors_headers(self) -> None:
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Authorization",
+            )
+            self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id, MCP-Protocol-Version")
+
+        def _send_mcp_response(
+            self,
+            status: int,
+            body: bytes,
+            content_type: str,
+            *,
+            session_id: Optional[str] = None,
+        ) -> None:
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("MCP-Protocol-Version", SUPPORTED_PROTOCOL_VERSIONS[0])
+                if session_id:
+                    self.send_header("Mcp-Session-Id", session_id)
+                self._send_mcp_cors_headers()
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+            except _CLIENT_DISCONNECT_ERRORS:
+                return
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            path = urlparse(self.path).path
+            if path in mcp_paths:
+                try:
+                    self.send_response(HTTPStatus.NO_CONTENT)
+                    self._send_mcp_cors_headers()
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                except _CLIENT_DISCONNECT_ERRORS:
+                    return
+                return
+            self._send_json({"ok": False, "error": "Method Not Allowed"}, HTTPStatus.METHOD_NOT_ALLOWED)
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            path = urlparse(self.path).path
+            if path in mcp_paths:
+                sid = (self.headers.get("Mcp-Session-Id") or "").strip() or None
+                closed = mcp_server.close_session(sid)
+                raw = json.dumps({"ok": True, "session_closed": closed}, ensure_ascii=False).encode("utf-8")
+                self._send_mcp_response(HTTPStatus.OK, raw, "application/json; charset=utf-8")
+                return
+            self._send_json({"ok": False, "error": "Method Not Allowed"}, HTTPStatus.METHOD_NOT_ALLOWED)
 
         def _send_bytes(
             self,
@@ -277,8 +336,25 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                             "loop_mode": service.loop_mode,
                             "worker_alive": bool(service._worker_thread is not None and service._worker_thread.is_alive()),
                             "ack_watcher_alive": bool(service._ack_watcher_thread is not None and service._ack_watcher_thread.is_alive()),
+                            "mcp_endpoints": ["/mcp", "/api/mcp"],
+                            "mcp_tool_count": len(mcp_server.list_tools()),
                         }
                     )
+                    return
+
+                if path in mcp_paths:
+                    info = {
+                        "ok": True,
+                        "transport": "streamable-http",
+                        "endpoints": ["/mcp", "/api/mcp"],
+                        "protocolVersions": list(SUPPORTED_PROTOCOL_VERSIONS),
+                        "toolCount": len(mcp_server.list_tools()),
+                        "resourceCount": len(mcp_server.list_resources()),
+                        "promptCount": len(mcp_server.list_prompts()),
+                        "hint": "请使用 POST /mcp 或 POST /api/mcp 发送标准 MCP JSON-RPC 2.0 请求（initialize / tools/list / tools/call / resources/list / resources/read）。",
+                    }
+                    raw = json.dumps(info, ensure_ascii=False).encode("utf-8")
+                    self._send_mcp_response(HTTPStatus.OK, raw, "application/json; charset=utf-8")
                     return
 
                 if path == "/api/snapshot":
@@ -546,6 +622,20 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
             parsed = urlparse(self.path)
             path = parsed.path
             try:
+                if path in mcp_paths:
+                    raw_len = (self.headers.get("Content-Length") or "0").strip()
+                    length = int(raw_len or "0")
+                    if length > 5_000_000:
+                        raise ValueError("MCP 请求体超过 5MB 上限")
+                    raw_body = self.rfile.read(length) if length > 0 else b""
+                    status_code, resp_bytes, ctype, resp_sid = mcp_server.handle_http_post(
+                        raw_body,
+                        accept_header=self.headers.get("Accept") or "",
+                        session_id=(self.headers.get("Mcp-Session-Id") or "").strip() or None,
+                    )
+                    self._send_mcp_response(status_code, resp_bytes, ctype, session_id=resp_sid)
+                    return
+
                 body = self._read_json_body()
 
                 if path == "/api/agc/control":
@@ -765,6 +855,7 @@ def main(argv=None) -> int:
     )
     print(
         f"[AGC Web] 服务已启动: http://{args.host}:{args.port}/\n"
+        f"  MCP 端点: http://{args.host}:{args.port}/mcp (Streamable HTTP · 别名 /api/mcp)\n"
         f"  模型库: {service.adapter.model_db}\n"
         f"  实时库: {service.adapter.scada_db}\n"
         f"  接线图: {service.adapter.svg_file}\n"

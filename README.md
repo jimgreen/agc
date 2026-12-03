@@ -154,3 +154,42 @@ Web HMI 已拆分为独立 HTML 页面，根路径 `/` 只负责跳转到 `/over
 页面采用紧凑布局：删除说明段落、辅助提示和冗余小字，压缩标题、卡片、查询区和表格行高，把可用空间优先分配给实时曲线、历史曲线、设备表和控制指令表。
 
 浏览器验证仍使用隔离的 `tests/serve_fixture.py`（18766 端口），覆盖运行分析筛选、历史范围与游标分页、历史导出、曲线预览和导入导出入口；不对生产数据库进行写入测试。
+
+## MCP 服务（AI 智能体调用 · Streamable HTTP）
+
+系统现已内置标准 **MCP（Model Context Protocol）** 服务封装（[agc_mcp.py](agc_mcp.py)），支持 AI 智能体按统一协议安全调用全部监测、评价、四方案比选、极地气象推演、参数整定与四遥控机功能。
+
+### 1. 接入地址与传输协议
+
+- **推荐方式（随主 Web 服务自动暴露，零额外进程）**：启动 `python -X utf8 run_agc.py` 后，直接通过标准 **Streamable HTTP** 访问：
+  - `POST http://127.0.0.1:8765/mcp`（别名 `POST http://127.0.0.1:8765/api/mcp`）
+  - 同时支持 `GET /mcp`（能力探活）、`DELETE /mcp`（注销 `Mcp-Session-Id` 会话）与 `OPTIONS /mcp`（CORS 预检）。
+- **独立启动模式**（可选独立端口或 `stdio`）：
+  ```powershell
+  # 独立 Streamable HTTP 端口（默认代理到 8765，不可达时自动回退内嵌模式）
+  python -X utf8 run_agc_mcp.py --transport streamable-http --port 8766
+
+  # 本地 stdio 兼容模式
+  python -X utf8 run_agc_mcp.py --transport stdio --mode auto
+  ```
+- 客户端配置模板见 [mcp_config.example.json](mcp_config.example.json)。
+
+### 2. 标准协议能力
+
+- 协议版本：`2025-03-26`（向下兼容 `2024-11-05`），兼容 JSON 与 `text/event-stream` 响应协商及 JSON-RPC Batch。
+- 完整支持：`initialize`、`ping`、`notifications/initialized`、`tools/list`、`tools/call`、`resources/list`、`resources/read`、`prompts/list`、`prompts/get`。
+- 只读资源 URI：`agc://health`、`agc://snapshot/summary`、`agc://control/latest`、`agc://device-configs`、`agc://presets`。
+
+### 3. 模块前缀命名与高危安全分级
+
+全部 28 个工具由统一适配层按 `agc_<module>_<action>` 自动命名（支持 `--prefix` 自定义总前缀），并在 `description`、`annotations` 与 `_meta` 中显式标注风险等级：
+
+| 模块前缀 | 涵盖能力 | 典型工具示例 | 安全标注与门控 |
+| --- | --- | --- | --- |
+| `agc_monitor_*` | 实时态势、静态模型、SCADA 量测/异常点、五维评价、周期回放、三线审计 | `agc_monitor_get_snapshot`、`agc_monitor_get_agc_status`、`agc_monitor_get_device_tracking` | `[只读]`（`readOnlyHint=true`） |
+| `agc_sim_*` | 预设查询、纯内存零副作用预演、同断面四方案对比、南极极端气象沙盘 | `agc_sim_preview_strategy`、`agc_sim_compare_scenarios`、`agc_sim_antarctic_environment` | `[沙盘推演·零下发]` / `[配置写入]` |
+| `agc_ctrl_*` | 单次计算、开闭环/自动循环切换、参数整定、紧急停控、模型重载 | `agc_ctrl_run_cycle`、`agc_ctrl_set_mode_and_auto`、`agc_ctrl_emergency_stop` | 闭环下发/投入闭环为 `[高危·写库/控机·需confirm=true]`；急停随时立即生效 |
+| `agc_dev_*` | 29 台设备三态配置、96 点计划曲线读写/模板/复制、整站 JSON 导出导入、重置 | `agc_dev_save_configs`、`agc_dev_manage_curve`、`agc_dev_reset_configs` | 导入覆盖与重置为 `[高危·写库/控机·需confirm=true]` |
+| `agc_cmd_*` | YT/YK 指令台账、轨迹追踪与人工遥控/遥调下发 | `agc_cmd_list_commands`、`agc_cmd_execute_manual` | 人工下发为 `[高危·写库/控机·需confirm=true]` |
+| `agc_sys_*` | 控制/运行告警日志检索、系统运行参数、历史留存清理与日志清空 | `agc_sys_query_logs`、`agc_sys_runtime_settings`、`agc_sys_maintain_history` | 清理历史与清空日志为 `[高危·写库/控机·需confirm=true]` |
+

@@ -790,7 +790,7 @@ async function renderManualPdf() {
       headerTemplate: `
         <div style="width:100%;font-size:8pt;color:#64748b;padding:0 15mm;display:flex;justify-content:space-between;border-bottom:0.5pt solid #e2e8f0;padding-bottom:3px;font-family:'Microsoft YaHei',sans-serif;">
           <span>中国南极秦岭站交直流混合氢能微电网 AGC 控制系统 · 软件使用说明书</span>
-          <span>A4 标准版 v2.1</span>
+          <span>A4 标准版 v2.2</span>
         </div>`,
       footerTemplate: `
         <div style="width:100%;font-size:8pt;color:#64748b;padding:0 15mm;display:flex;justify-content:space-between;border-top:0.5pt solid #e2e8f0;padding-top:3px;font-family:'Microsoft YaHei',sans-serif;">
