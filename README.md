@@ -61,9 +61,16 @@ Web 服务和 AGC 计算后台共用 `D:\\codex\\sqldb\\realtime\\agc\\agc.db` �
 
 AGC Web 和计算后台打开数据库时，会从实际 SQLite 表同步 RTDB 内置结构，已有数据库原地补齐定义。RTDB 使用原生 SQLite 只读模式浏览原表，需要支持该模式的 RTDB 版本。新增表须声明主键，修改已有表时使用明确的迁移 SQL，通过 `agc_schema.apply_schema(connection, database_name, script)` 提交物理表和结构定义。迁移脚本不要自行开始或提交事务。
 
-## 依赖
+## 依赖与 Python 版本
 
-仅使用 Python 标准库。
+- **Python 版本**：`Python >= 3.11`（推荐 `3.11`，项目根目录提供 `.python-version`、`pyproject.toml` 与 `requirements.txt`）。
+- **核心第三方依赖**：优化求解模块（`agc_engine/renewable_optimization.py`）依赖 `numpy>=1.26.0,<3` 与 `scipy>=1.11.4,<2`，其余全部模块（含 Web HMI 与 Streamable HTTP MCP 服务）仅使用 Python 标准库。
+
+```powershell
+# 推荐使用 Python 3.11 创建虚拟环境并安装依赖
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
 
 ## SCADA 四遥联动
 

@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=65.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qinling-agc"
+version = "2.2.0"
+description = "中国南极秦岭站交直流混合氢能微电网 AGC 控制系统（含 Web HMI 与 Streamable HTTP MCP 服务）"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26.0,<3",
+    "scipy>=1.11.4,<2",
+]
+
+[project.scripts]
+qinling-agc = "run_agc:main"
+qinling-agc-mcp = "run_agc_mcp:main"

@@ -1,11 +1,19 @@
 ﻿param(
-    [string]$Python = "python",
+    [string]$Python = "",
     [string]$BindHost = "127.0.0.1",
     [int]$Port = 8765
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $Python) {
+    $VenvPy = Join-Path $Root ".venv\Scripts\python.exe"
+    if (Test-Path $VenvPy) {
+        $Python = $VenvPy
+    } else {
+        $Python = "python"
+    }
+}
 $HealthUrl = "http://$BindHost`:$Port/api/health"
 
 try {

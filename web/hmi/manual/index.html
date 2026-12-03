@@ -990,9 +990,16 @@
             </tbody>
           </table>
 
-          <h3>2.2 启动服务与打开界面</h3>
-          <p>在项目根目录下直接运行启动脚本，默认监听本机 <code>8765</code> 端口：</p>
-          <pre><code>python -X utf8 run_agc.py</code></pre>
+          <h3>2.2 运行环境依赖、启动服务与打开界面</h3>
+          <p>
+            系统支持 <strong><code>Python &gt;= 3.11</code></strong>（推荐基线版本 <code>Python 3.11</code>，项目根目录已提供 <code>.python-version</code>、<code>pyproject.toml</code> 与 <code>requirements.txt</code>）。核心优化求解模块仅依赖 <code>numpy&gt;=1.26.0,&lt;3</code> 与 <code>scipy&gt;=1.11.4,&lt;2</code>，其余全部功能（含 Web HMI 与 Streamable HTTP MCP 服务）均只依赖 Python 标准库。首次部署建议先创建 Python 3.11 虚拟环境并安装依赖：
+          </p>
+          <pre><code># 1. 创建 Python 3.11 虚拟环境并安装依赖
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 2. 启动主服务（默认监听 127.0.0.1:8765；start.ps1 也会自动优先使用 .venv）
+.\.venv\Scripts\python.exe -X utf8 run_agc.py</code></pre>
           <p>看到终端打印 <code>[AGC Web] 服务已启动: http://127.0.0.1:8765/</code> 后，用 Chrome 或 Edge 浏览器打开以下地址即可：</p>
           <ul>
             <li><strong>标准控制台入口：</strong><code>http://127.0.0.1:8765/</code>（包含全部 10 个工作页面）</li>
@@ -1799,12 +1806,12 @@ python -X utf8 run_agc_mcp.py --transport stdio --mode auto</code></pre>
                 <li><code>test_proxy_bridge_and_standalone_http_server</code>：验证 <code>AGCBackendBridge(mode="proxy")</code> 与 <code>run_agc_mcp.py</code> 独立端口 Streamable HTTP 服务可用。</li>
               </ol>
             </li>
-            <li><strong>一键运行测试命令（全量 71 项测试：核心算法/存储/Web 65 项 + MCP 6 项）：</strong>
-              <pre><code># 仅运行 MCP 专项单元测试
-python -X utf8 -m unittest tests/test_agc_mcp.py -v
+            <li><strong>一键运行测试命令（全量 71 项测试：核心算法/存储/Web 65 项 + MCP 6 项，已通过 Python 3.11 实机验证）：</strong>
+              <pre><code># 仅运行 MCP 专项单元测试（使用项目 Python 3.11 .venv）
+.\.venv\Scripts\python.exe -X utf8 -m unittest tests/test_agc_mcp.py -v
 
 # 运行项目全量 71 项自动化单元测试
-python -X utf8 -m unittest discover -s tests -p "test_*.py"</code></pre>
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py"</code></pre>
             </li>
           </ul>
         </section>
