@@ -51,7 +51,7 @@
         }
       })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=20261202-fix45" />
+    <link rel="stylesheet" href="/styles.css?v=20261204-ai1" />
   </head>
   <body>
     <div class="app-shell">
@@ -99,6 +99,11 @@
           <button id="topbarWallboardBtn" class="btn btn-sm btn-primary" type="button" data-i18n-title="wb.enterScreen" title="全屏">
             <svg id="topbarFullscreenIco" class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
             <span id="topbarWallboardBtnLabel" data-i18n="wb.enterScreen">全屏</span>
+          </button>
+          <button id="topbarAiAssistantBtn" class="btn btn-sm topbar-ai-btn" type="button" data-i18n-title="ai.btnTip" title="打开 DeepSeek + Harness 智能调度助手 (Ctrl+K)">
+            <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M12 2l2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4L12 2z"/><circle cx="19" cy="5" r="1.5" fill="currentColor" stroke="none"/></svg>
+            <span data-i18n="ai.btn">AI 助手</span>
+            <span id="topbarAiDot" class="ai-status-dot" aria-hidden="true"></span>
           </button>
           <a id="topbarManualLink" class="btn btn-sm topbar-manual-link" href="/manual" target="_blank" rel="noopener" data-i18n-title="ui.manualTip" title="打开图文软件说明书（支持 HTML / PDF 下载）">
             <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M2 4h7a3 3 0 0 1 3 3v13a2.5 2.5 0 0 0-2.5-2.5H2z"/><path d="M22 4h-7a3 3 0 0 0-3 3v13a2.5 2.5 0 0 1 2.5-2.5H22z"/></svg>
@@ -2278,16 +2283,121 @@
       </div>
     </dialog>
 
+    <!-- DeepSeek + Agent Harness 可拖拽交互式 AI 助手悬浮弹窗 -->
+    <section id="aiAssistantPanel" class="ai-assistant-panel" hidden role="dialog" aria-label="AI Assistant">
+      <div id="aiDragHeader" class="ai-head">
+        <div class="ai-head-left">
+          <svg class="ai-brand-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M12 2l2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4L12 2z"/></svg>
+          <strong class="ai-head-title" data-i18n="ai.title">秦岭 AGC 智能助手</strong>
+          <span id="aiModeBadge" class="badge badge-info">本地编排</span>
+          <span id="aiModelPill" class="ai-model-pill mono">local-harness</span>
+        </div>
+        <div class="ai-head-actions">
+          <button id="aiConfigToggleBtn" class="ai-icon-btn" type="button" data-i18n-title="ai.config" title="模型配置">
+            <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+          <button id="aiClearBtn" class="ai-icon-btn" type="button" data-i18n-title="ai.clear" title="清空">
+            <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+          </button>
+          <button id="aiExpandBtn" class="ai-icon-btn" type="button" data-i18n-title="ai.expand" title="放大 / 还原">
+            <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          </button>
+          <button id="aiCloseBtn" class="ai-icon-btn" type="button" data-i18n-title="ai.close" title="关闭">
+            <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- 实时运行上下文紧凑条 -->
+      <div id="aiContextStrip" class="ai-context-strip">
+        <span id="aiCtxMode" class="mono">open</span>
+        <span class="sep">·</span>
+        <span id="aiCtxCycle" class="mono">#0</span>
+        <span class="sep">·</span>
+        <span id="aiCtxEval" class="mono">—</span>
+        <span class="sep">·</span>
+        <span id="aiCtxTools" class="mono">28 MCP</span>
+      </div>
+
+      <!-- 可折叠 DeepSeek 与 Harness 配置面板 -->
+      <div id="aiConfigDrawer" class="ai-config-drawer" hidden>
+        <div class="ai-cfg-grid">
+          <label class="ai-cfg-field">
+            <span data-i18n="ai.cfgModel">模型</span>
+            <select id="aiCfgModelSel" class="ai-cfg-input">
+              <option value="deepseek-chat">deepseek-chat</option>
+              <option value="deepseek-reasoner">deepseek-reasoner</option>
+              <option value="__custom__" data-i18n="ai.cfgModelCustom">自定义模型...</option>
+            </select>
+          </label>
+          <label id="aiCfgCustomModelWrap" class="ai-cfg-field" hidden>
+            <span>Model ID</span>
+            <input id="aiCfgCustomModel" type="text" class="ai-cfg-input mono" placeholder="deepseek-chat" />
+          </label>
+          <label class="ai-cfg-field ai-cfg-span2">
+            <span data-i18n="ai.cfgBaseUrl">接口地址</span>
+            <input id="aiCfgBaseUrl" type="url" class="ai-cfg-input mono" placeholder="https://api.deepseek.com" />
+          </label>
+          <label class="ai-cfg-field ai-cfg-span2">
+            <span><span data-i18n="ai.cfgApiKey">API Key</span> <small id="aiCfgKeyState" class="ai-cfg-key-state"></small></span>
+            <input id="aiCfgApiKey" type="password" autocomplete="off" class="ai-cfg-input mono" data-i18n-placeholder="ai.cfgApiKeyPh" placeholder="留空保持原值，或粘贴 sk-..." />
+          </label>
+          <label class="ai-cfg-field">
+            <span data-i18n="ai.cfgMaxSteps">最大步数</span>
+            <select id="aiCfgMaxSteps" class="ai-cfg-input mono">
+              <option value="4">4</option>
+              <option value="6">6</option>
+              <option value="8">8</option>
+              <option value="12">12</option>
+            </select>
+          </label>
+          <label class="ai-cfg-field">
+            <span data-i18n="ai.cfgTemp">温度</span>
+            <select id="aiCfgTemp" class="ai-cfg-input mono">
+              <option value="0.0">0.0</option>
+              <option value="0.2">0.2</option>
+              <option value="0.5">0.5</option>
+              <option value="0.7">0.7</option>
+            </select>
+          </label>
+        </div>
+        <div class="ai-cfg-foot">
+          <div class="inline-btn-group">
+            <button id="aiCfgTestBtn" type="button" class="btn btn-xs" data-i18n="ai.cfgTest">测试连通</button>
+            <button id="aiCfgClearKeyBtn" type="button" class="btn btn-xs btn-danger-ghost" data-i18n="ai.cfgClearKey">清除密钥</button>
+          </div>
+          <span id="aiCfgStatusMsg" class="ai-cfg-status"></span>
+          <button id="aiCfgSaveBtn" type="button" class="btn btn-xs btn-primary" data-i18n="ai.cfgSave">保存配置</button>
+        </div>
+      </div>
+
+      <!-- 一键高频工程任务快捷条 -->
+      <div id="aiPresetBar" class="ai-preset-bar"></div>
+
+      <!-- 对话与工具调用轨迹流 -->
+      <div id="aiMessages" class="ai-messages"></div>
+
+      <!-- 底部输入与发送区 -->
+      <div class="ai-composer">
+        <textarea id="aiInput" class="ai-input" rows="2" data-i18n-placeholder="ai.inputPh" placeholder="输入指令，如：分析当前弃电原因、对比四方案、排查异常测点... (Enter 发送)"></textarea>
+        <div class="ai-composer-actions">
+          <button id="aiStopBtn" type="button" class="btn btn-sm btn-danger-ghost" hidden data-i18n="ai.stop">停止</button>
+          <button id="aiSendBtn" type="button" class="btn btn-sm btn-primary" data-i18n="ai.send">发送</button>
+        </div>
+      </div>
+    </section>
+
     <div id="sidebarFlyout" class="sidebar-flyout" hidden role="menu" aria-label="Sidebar Submenu"></div>
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
-    <script defer src="/js/00-i18n.js?v=20261202-fix44"></script>
-    <script defer src="/js/01-core.js?v=20261202-fix44"></script>
-    <script defer src="/js/02-overview-diagram.js?v=20261202-fix44"></script>
-    <script defer src="/js/03-agc-control.js?v=20261202-fix44"></script>
-    <script defer src="/js/04-monitor-pages.js?v=20261202-fix44"></script>
-    <script defer src="/js/06-device-config.js?v=20261202-fix44"></script>
-    <script defer src="/js/07-wallboard.js?v=20261202-fix44"></script>
-    <script defer src="/js/05-bootstrap.js?v=20261202-fix44"></script>
+    <script defer src="/js/00-i18n.js?v=20261204-ai1"></script>
+    <script defer src="/js/01-core.js?v=20261204-ai1"></script>
+    <script defer src="/js/02-overview-diagram.js?v=20261204-ai1"></script>
+    <script defer src="/js/03-agc-control.js?v=20261204-ai1"></script>
+    <script defer src="/js/04-monitor-pages.js?v=20261204-ai1"></script>
+    <script defer src="/js/06-device-config.js?v=20261204-ai1"></script>
+    <script defer src="/js/07-wallboard.js?v=20261204-ai1"></script>
+    <script defer src="/js/08-ai-assistant.js?v=20261204-ai1"></script>
+    <script defer src="/js/05-bootstrap.js?v=20261204-ai1"></script>
   </body>
 </html>

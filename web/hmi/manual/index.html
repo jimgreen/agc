@@ -781,7 +781,7 @@
       <div class="doc-brand">
         <span class="doc-brand-bar"></span>
         <h1>秦岭微电网 AGC 控制系统 · 软件使用说明书</h1>
-        <span class="doc-badge">A4 标准打印版 · v2.2</span>
+        <span class="doc-badge">A4 标准打印版 · v2.3</span>
       </div>
       <div class="doc-actions">
         <input id="docSearchInput" class="doc-search" type="search" placeholder="搜索章节或关键字..." />
@@ -821,7 +821,7 @@
           <li><a class="toc-sub" href="#tut7">示例 7：单机偏差审计与回放</a></li>
           <li><a class="toc-sub" href="#tut8">示例 8：方案备份与历史瘦身</a></li>
           <li><a class="toc-sub" href="#tut9">示例 9：控制评价与四方案比选</a></li>
-          <li><a href="#ch15">第 15 章 MCP 服务与自动化单测</a></li>
+          <li><a href="#ch15">第 15 章 MCP、AI 助手与单测</a></li>
           <li><a href="#ch16">第 16 章 常见问题排查与接口表</a></li>
           <li><a href="#ch17">第 17 章 项目总结</a></li>
         </ul>
@@ -831,22 +831,22 @@
         <!-- 第 1 页：标准 A4 封面 -->
         <section class="a4-cover-sheet" id="coverPage">
           <div class="cover-top">
-            <span>DOC-QL-AGC-UM-V2.2</span>
+            <span>DOC-QL-AGC-UM-V2.3</span>
             <span>A4 STANDARD EDITION · 210 × 297 mm</span>
           </div>
 
           <div class="cover-center">
             <span class="cover-kicker">工程运行与值班操作手册</span>
             <h2 class="cover-title">中国南极秦岭站交直流混合氢能微电网<br />AGC 控制系统</h2>
-            <p class="cover-subtitle">软件使用说明书（实机图文、分步案例与 MCP 接入版）</p>
+            <p class="cover-subtitle">软件使用说明书（实机图文、MCP 接入与 DeepSeek AI 助手版）</p>
             <p class="cover-lead">
-              本说明书按标准 A4 纵向装订规格编排，面向秦岭站微电网运行值班员、现场调试工程师、AI 智能体集成开发者与系统维护人员。全书围绕真实在运系统界面，逐项说明全部 10 个功能模块、五维控制效果评价、同断面四方案横向对比、6 类核心整定弹窗、标准 Streamable HTTP MCP 智能体服务（28 个工具 + 高危安全门控）与 71 项自动化单元测试体系，并配套 9 个完整业务场景的分步操作教程（共 48 幅实机截图），可直接用于现场值班查阅、培训与纸质打印归档。
+              本说明书按标准 A4 纵向装订规格编排，面向秦岭站微电网运行值班员、现场调试工程师、AI 智能体集成开发者与系统维护人员。全书围绕真实在运系统界面，逐项说明全部 10 个功能模块、五维控制效果评价、同断面四方案横向对比、6 类核心整定弹窗、标准 Streamable HTTP MCP 服务（28 工具）、基于 DeepSeek + Agent Harness 的交互式 AI 助手弹窗与 75 项自动化单元测试体系，并配套 9 个完整业务场景的分步操作教程（共 48 幅实机截图），可直接用于现场值班查阅、培训与纸质打印归档。
             </p>
             <div class="hero-meta-grid">
               <div class="hero-stat"><span>微电网母线架构</span><strong>DC 750V + AC 380V 混合孤岛</strong></div>
               <div class="hero-stat"><span>纳入调控设备规模</span><strong>29 台多能受控机组（500+ 测点）</strong></div>
-              <div class="hero-stat"><span>AI 智能体标准接入</span><strong>Streamable HTTP MCP（28 工具）</strong></div>
-              <div class="hero-stat"><span>图文与验证规模</span><strong>17 章正文 · 48 幅截图 · 71 项单测</strong></div>
+              <div class="hero-stat"><span>AI 智能调度助手</span><strong>DeepSeek + Harness（28 MCP 工具）</strong></div>
+              <div class="hero-stat"><span>图文与验证规模</span><strong>17 章正文 · 48 幅截图 · 75 项单测</strong></div>
             </div>
           </div>
 
@@ -854,10 +854,10 @@
             <tbody>
               <tr>
                 <th>适用工程站点</th><td>中国南极秦岭站（罗斯海恩克斯堡岛）清洁能源微电网</td>
-                <th>文档版本</th><td>v2.2（A4 印刷装订版）</td>
+                <th>文档版本</th><td>v2.3（A4 印刷装订版）</td>
               </tr>
               <tr>
-                <th>运行与 MCP 入口</th><td><code>http://127.0.0.1:8765/</code> · <code>/screen</code> · <code>POST /mcp</code></td>
+                <th>运行与 AI / MCP 入口</th><td><code>http://127.0.0.1:8765/</code> · <code>POST /mcp</code> · <code>Ctrl+K</code></td>
                 <th>排版规格</th><td>ISO 216 A4（210mm × 297mm）</td>
               </tr>
             </tbody>
@@ -894,7 +894,7 @@
               <a class="paper-toc-item is-sub" href="#tut7"><span>· 示例 7：单机偏差双线审计与周期回放</span><small>14.7</small></a>
               <a class="paper-toc-item is-sub" href="#tut8"><span>· 示例 8：整站 JSON 备份与历史库瘦身</span><small>14.8</small></a>
               <a class="paper-toc-item is-sub" href="#tut9"><span>· 示例 9：控制评价与四方案同断面比选</span><small>14.9</small></a>
-              <a class="paper-toc-item" href="#ch15"><span>第 15 章 AI 智能体 MCP 服务与自动化单测</span><small>15</small></a>
+              <a class="paper-toc-item" href="#ch15"><span>第 15 章 MCP 服务、DeepSeek AI 助手与单测</span><small>15</small></a>
               <a class="paper-toc-item" href="#ch16"><span>第 16 章 现场常见问题排查与接口速查表</span><small>16</small></a>
               <a class="paper-toc-item" href="#ch17"><span>第 17 章 项目总结</span><small>17</small></a>
             </div>
@@ -1021,6 +1021,7 @@ py -3.11 -m venv .venv
             <li><strong>右侧常驻操作区：</strong>
               <ul>
                 <li><strong>全屏：</strong>一键把浏览器切入全屏投屏模式（再点一次退出全屏）。</li>
+                <li><strong>AI 助手（<code>Ctrl+K</code>）：</strong>呼出基于 DeepSeek + Agent Harness 的可拖拽悬浮智能助手弹窗，支持一键巡检、四方案比选、弃电诊断、暴风雪推演与受人工审批保护的实时交互调控（详见 15.4 节）。</li>
                 <li><strong>说明书：</strong>随时在新标签页打开本图文手册。</li>
                 <li><strong>紧急停控（红色按钮）：</strong>全站最高优先级安全开关。任何时候只要发现现场工况不对劲，点它确认后，系统会<strong>立刻停止自动循环，并强制退回开环模式</strong>，瞬间切断一切自动指令下发。</li>
                 <li><strong>偏好与设置（齿轮图标）：</strong>整合了「中文 / EN / RU」三语切换、16 套深浅主题色卡、说明书 HTML/PDF 下载以及「后台与系统运行参数」入口。</li>
@@ -1681,11 +1682,11 @@ py -3.11 -m venv .venv
           </div>
         </section>
 
-        <!-- ==================== 第 15 章：MCP 服务与自动化单测 ==================== -->
+        <!-- ==================== 第 15 章：MCP 服务、DeepSeek AI 助手与自动化单测 ==================== -->
         <section class="chapter-card" id="ch15">
-          <h2><span class="ch-num">15</span> 第 15 章 AI 智能体 MCP 服务接入与自动化单测验证</h2>
+          <h2><span class="ch-num">15</span> 第 15 章 AI 智能体 MCP 服务、DeepSeek 助手弹窗与自动化单测</h2>
 
-          <h3>15.1 MCP 服务模块组成与运行架构</h3>
+          <h3>15.1 MCP 与 AI 助手模块组成与运行架构</h3>
           <p>
             为便于大模型智能体与调度辅助 Agent 按统一工业标准安全调用秦岭站 AGC 的全部监测、评价、沙盘推演与控机能力，系统内置了标准 <strong>MCP（Model Context Protocol）</strong> 服务封装。核心实现文件与职责如下：
           </p>
@@ -1715,9 +1716,19 @@ py -3.11 -m venv .venv
                 <td>提供 <code>qinling-agc-http</code>（推荐 Streamable HTTP 直连）与 <code>qinling-agc-stdio</code> 两种开箱即用的客户端 JSON 配置示例。</td>
               </tr>
               <tr>
-                <td><code>tests/test_agc_mcp.py</code></td>
-                <td>MCP 专项自动化单元测试</td>
-                <td>在临时目录隔离环境下覆盖 Streamable HTTP 生命周期、SSE/Batch 协商、模块前缀与安全标注、28 个工具端到端调用、高危安全门控拦截/放行与独立代理服务验证。</td>
+                <td><code>agc_ai_harness.py</code></td>
+                <td>DeepSeek + Agent Harness 引擎</td>
+                <td>纯 Python 3.11+ 标准库实现 DeepSeek 流式客户端与多步 Agent Harness：实时态势上下文注入、28 个 MCP 工具多步编排、Human-in-the-Loop 高危人工审批门控及无 Key 本地规则编排兜底。</td>
+              </tr>
+              <tr>
+                <td><code>web/hmi/js/08-ai-assistant.js</code></td>
+                <td>前端可拖拽 AI 助手浮窗</td>
+                <td>提供顶栏「AI 助手」按钮与 <code>Ctrl+K</code> 快捷呼出、SSE 流式思考/工具轨迹卡、高危审批二次确认卡片、6 大高频一键任务、主画面自动刷新与三语 16 套主题适配。</td>
+              </tr>
+              <tr>
+                <td><code>tests/test_agc_mcp.py</code> &amp; <code>tests/test_agc_ai_harness.py</code></td>
+                <td>MCP 与 AI Harness 自动化单测</td>
+                <td>在临时目录隔离环境下覆盖 Streamable HTTP 生命周期、28 工具安全门控、DeepSeek 多步调用与人工审批放行/拒绝闭环。</td>
               </tr>
             </tbody>
           </table>
@@ -1791,9 +1802,21 @@ python -X utf8 run_agc_mcp.py --transport stdio --mode auto</code></pre>
             <strong>强制安全门控机制：</strong>上述 6 个高危工具在触发写库、控机或不可逆清理分支时，若调用方未显式传入 <code>confirm=true</code>，服务层会自动拦截该调用并返回 <code>blocked_by_safety_guard: true</code> 及影响范围提示（<code>isError: true</code>），严防 AI 误操作直接驱动现场机组；唯独 <code>agc_ctrl_emergency_stop</code>（紧急停控）保持最高优先级直通，无需确认即可立即停循环并强制退回开环。
           </div>
 
-          <h3>15.4 自动化单元测试体系与回归验证方法</h3>
+          <h3>15.4 DeepSeek + Agent Harness 交互式 AI 助手弹窗</h3>
           <p>
-            系统建立了覆盖底层求解算法、SQLite 持久化、极地气象耦合、Web HMI 接口与 MCP 协议的全链路自动化单元测试体系。全部测试均在临时目录隔离库中运行并注入模拟四遥通道，<strong>不修改真实数据库、不向现场发送任何指令</strong>：
+            系统在 Web HMI 顶栏集成了实用化、非阻塞可拖拽的<strong>「AI 助手」悬浮弹窗</strong>（快捷键 <code>Ctrl+K</code> 呼出/收起，<code>Esc</code> 关闭），基于 <strong>DeepSeek（<code>deepseek-chat</code> / <code>deepseek-reasoner</code> 或自定义 OpenAI 兼容网关）+ Agent Harness</strong> 直连同进程 28 个实时 MCP 工具：
+          </p>
+          <ul>
+            <li><strong>实时态势自动挂载：</strong>弹窗内嵌实时上下文条并自动向模型注入当前所在页面、环路模式、最新周期号、五维评级及交直流功率/南极气象快照，值班员无需手抄数值。</li>
+            <li><strong>6 大高频实用快捷任务（一点即跑）：</strong>顶部芯片条内置「<strong>接班全站巡检</strong>」、「<strong>四方案同断面比选</strong>」、「<strong>弃电原因诊断</strong>」、「<strong>暴风雪切出推演</strong>」、「<strong>单机偏差与回执排查</strong>」与「<strong>绿电优先沙盒预演</strong>」；回复内同步给出可点击的页面跳转按钮，写操作生效后自动刷新 HMI 主画面。</li>
+            <li><strong>透明流式轨迹与 DeepSeek 深度思考：</strong>通过 SSE 实时推送模型思考链（可折叠）与每一步工具调用的实况卡片（工具名、执行状态、耗时 ms、入参及返回摘要），杜绝黑盒卡顿。</li>
+            <li><strong>Human-in-the-Loop 高危审批门控：</strong>Harness 自动从暴露给模型的工具参数中剥离 <code>confirm</code> 字段，模型永远无法绕过确认；凡触发切闭环、闭环下发、人工 YT/YK、重置/导入配置或清空日志等高危分支，后端强制挂起并在对话框弹出红色<strong>高危审批卡</strong>，必须由值班员点击「确认执行」并再次通过系统高危确认弹窗后，才由后端注入 <code>confirm=true</code> 执行并继续总结。</li>
+            <li><strong>免 Key 离线可用 + 弹窗内配置 DeepSeek：</strong>点击弹窗右上角齿轮图标即可配置 <code>Base URL</code>、选择模型（<code>deepseek-chat</code> / <code>deepseek-reasoner</code> / 自定义）、填入 <code>API Key</code>（亦支持环境变量 <code>DEEPSEEK_API_KEY</code>，持久化于运行目录且前端脱敏展示）并一键「测试连通」；未配置 Key 或离线环境自动启用<strong>本地规则编排模式</strong>，仍可调用真实 MCP 工具生成巡检、四方案比选与暴风雪推演报告。</li>
+          </ul>
+
+          <h3>15.5 自动化单元测试体系与回归验证方法</h3>
+          <p>
+            系统建立了覆盖底层求解算法、SQLite 持久化、极地气象耦合、Web HMI 接口、MCP 协议与 DeepSeek Agent Harness 的全链路自动化单元测试体系。全部测试均在临时目录隔离库中运行并注入模拟四遥通道与 Mock 模型客户端，<strong>不访问公网、不修改真实数据库、不向现场发送任何指令</strong>：
           </p>
           <ul>
             <li><strong>MCP 专项单测（<code>tests/test_agc_mcp.py</code>，6 组端到端用例）：</strong>
@@ -1806,11 +1829,19 @@ python -X utf8 run_agc_mcp.py --transport stdio --mode auto</code></pre>
                 <li><code>test_proxy_bridge_and_standalone_http_server</code>：验证 <code>AGCBackendBridge(mode="proxy")</code> 与 <code>run_agc_mcp.py</code> 独立端口 Streamable HTTP 服务可用。</li>
               </ol>
             </li>
-            <li><strong>一键运行测试命令（全量 71 项测试：核心算法/存储/Web 65 项 + MCP 6 项，已通过 Python 3.11 实机验证）：</strong>
-              <pre><code># 仅运行 MCP 专项单元测试（使用项目 Python 3.11 .venv）
-.\.venv\Scripts\python.exe -X utf8 -m unittest tests/test_agc_mcp.py -v
+            <li><strong>AI Harness 专项单测（<code>tests/test_agc_ai_harness.py</code>，4 组端到端用例）：</strong>
+              <ol>
+                <li><code>test_config_persistence_masking_and_presets</code>：验证配置持久化、API Key 脱敏返回、空值保旧与三语快捷任务接口；</li>
+                <li><code>test_offline_harness_executes_real_mcp_tools</code>：验证无 Key 离线编排直接执行四方案比选与暴风雪推演（含自动复位）；</li>
+                <li><code>test_deepseek_multi_step_tool_calling_and_schema_strip</code>：验证 DeepSeek 多步流式推理/工具调用，并强断言 28 个暴露工具已剥离 <code>confirm</code> 字段；</li>
+                <li><code>test_high_risk_human_in_the_loop_approval_flow</code>：验证模型夹带 <code>confirm=true</code> 切闭环仍被强拦截挂起审批、人工批准后执行并触发 <code>ui_refresh</code>，以及人工拒绝后零指令发出。</li>
+              </ol>
+            </li>
+            <li><strong>一键运行测试命令（全量 75 项测试：核心算法/存储/Web 65 项 + MCP 6 项 + AI Harness 4 项，已通过 Python 3.11.9 实机验证）：</strong>
+              <pre><code># 仅运行 MCP 与 AI Harness 专项单元测试（使用项目 Python 3.11 .venv）
+.\.venv\Scripts\python.exe -X utf8 -m unittest tests/test_agc_mcp.py tests/test_agc_ai_harness.py -v
 
-# 运行项目全量 71 项自动化单元测试
+# 运行项目全量 75 项自动化单元测试
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py"</code></pre>
             </li>
           </ul>
@@ -1862,6 +1893,8 @@ python -X utf8 run_agc_mcp.py --transport stdio --mode auto</code></pre>
             <tbody>
               <tr><td><code>GET /api/health</code></td><td>服务存活、四库路径与 MCP 元数据检查</td><td>返回 <code>pid</code>、四库路径、<code>auto_enabled</code>、<code>loop_mode</code>、<code>mcp_endpoints</code></td></tr>
               <tr><td><code>POST /mcp</code>（别名 <code>/api/mcp</code>）</td><td>标准 MCP Streamable HTTP 协议主入口</td><td>JSON-RPC 2.0：<code>initialize / tools/list / tools/call / resources/* / prompts/*</code>，支持 <code>Mcp-Session-Id</code> 与 SSE；另支持 <code>GET</code> 探活与 <code>DELETE</code> 注销</td></tr>
+              <tr><td><code>GET/POST /api/ai/config</code> &amp; <code>/api/ai/test</code></td><td>AI 助手 DeepSeek 模型配置与连通性探活</td><td>支持 <code>base_url / model / api_key / max_steps / temperature</code>，回显脱敏</td></tr>
+              <tr><td><code>POST /api/ai/chat</code> &amp; <code>/api/ai/approve</code></td><td>DeepSeek + Agent Harness 流式对话与高危人工审批</td><td>返回 <code>text/event-stream</code>：流式推送思考、工具轨迹、<code>approval_required</code> 与 <code>ui_refresh</code></td></tr>
               <tr><td><code>GET /api/snapshot</code></td><td>获取全站实时遥测、气象折算、五维评价与最新策略断面</td><td><code>static=1</code> 含静态台账；<code>lite=1</code> 轻量增量轮询；返回 <code>evaluation</code></td></tr>
               <tr><td><code>POST /api/agc/control</code></td><td>核心控制动作（启停/单次计算/切开闭环/改参数/切预设）</td><td><code>action</code>: <code>start | stop | calculate_once | set_mode | save_settings | apply_preset</code></td></tr>
               <tr><td><code>POST /api/agc/preview</code></td><td>纯内存零副作用策略沙盘预演（含基线差值对比）</td><td>可传入临时 <code>settings</code>、<code>preset</code>；返回 <code>comparison</code> 与 <code>applied_settings</code></td></tr>
@@ -1886,7 +1919,7 @@ python -X utf8 run_agc_mcp.py --transport stdio --mode auto</code></pre>
             <li><strong>在调度能力上，把“各自为战”变成了“全站一盘棋”：</strong>系统将 750V 直流网、380V 交流网与氢能长时储能放在同一个协调模型里算总账，既能在大风强光时吃满绿电、少烧柴油，又能在暴风雪风机切出或极夜低温时守住柴发最低负载红线与电池 SOC 安全带。</li>
             <li><strong>在人机协作上，把“黑盒自动”变成了“步步可控”：</strong>值班员手里始终握着三层主动权——改参数前有「策略预演」提前探路，刚投运时有「开环计算」观察核对，单台检修或跑计划时有「设备独立三态 + 96 点曲线」，万一现场或通道出状况，还有「自动退开环」与顶栏常驻「紧急停控」双保险兜底。</li>
             <li><strong>在日常使用上，坚持看图说话、有评有比、真实留痕：</strong>全站界面压缩冗余装饰，把屏幕空间留给潮流图、裕度条、实时曲线与参数表；每一拍算完直接给出五维评分、弃电归因与节油减碳账，还能拿同一实时断面横向比选四套方案；每条四遥指令的回执和每台机组的跟踪合格率全都留有清晰台账与可导出的审计报表。</li>
-            <li><strong>在开放集成与工程可靠性上，支持 AI 标准接入与全量单测兜底：</strong>内置 Streamable HTTP MCP 服务将全部 28 项监测、推演与控机能力按模块前缀规范暴露给 AI 智能体，并通过高危 <code>confirm=true</code> 安全门控严防误控；71 项隔离环境自动化单元测试覆盖核心算法、持久库、Web HMI 与 MCP 协议，保障每次迭代稳定可靠。</li>
+            <li><strong>在开放集成与工程可靠性上，内置 DeepSeek AI 助手、标准 MCP 服务与全量单测兜底：</strong>对外通过 Streamable HTTP MCP 暴露 28 项规范前缀工具，对内提供基于 DeepSeek + Agent Harness 的可拖拽 AI 助手弹窗（支持 6 大快捷巡检/比选/推演任务、无 Key 离线编排及 Human-in-the-Loop 高危审批二次确认）；75 项隔离环境自动化单元测试在 Python 3.11.9 下全面通过，保障每次迭代稳定可靠。</li>
           </ul>
           <div class="callout is-ok">
             <strong>给现场值班与运维同事的三句实操口诀：</strong><br />

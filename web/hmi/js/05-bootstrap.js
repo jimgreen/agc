@@ -82,6 +82,7 @@ function applyLangChoice(lang) {
   syncThemePickerTrigger(document.documentElement.dataset.theme || "celestial-aurora");
   renderThemePopover();
   updateTopbar();
+  if (typeof syncAiAssistantI18n === "function") syncAiAssistantI18n();
   if (AGCState.page === "wallboard") {
     renderWallboardPage();
     renderWallboardTrendChart();
@@ -1168,6 +1169,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   bindDeviceConfigEvents();
   bindMonitorPageEvents();
   bindWallboardEvents();
+  if (typeof bindAiAssistantEvents === "function") bindAiAssistantEvents();
 
   const urlParams = new URLSearchParams(window.location.search);
   const pathName = window.location.pathname;

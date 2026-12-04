@@ -132,14 +132,21 @@ def _get_cached_standalone_manual_html(manual_dir: Path) -> Tuple[bytes, bytes]:
 
 
 def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
+    from agc_ai_harness import AGCAgentHarness
     from agc_mcp import AGCBackendBridge, AGCMcpServer, SUPPORTED_PROTOCOL_VERSIONS
 
     resolved_static = static_dir.resolve()
     mcp_server = AGCMcpServer(AGCBackendBridge(service=service))
+    ai_harness = AGCAgentHarness(
+        mcp_server,
+        config_path=service.store.path.parent / "agc_ai_config.json",
+    )
     mcp_paths = {"/mcp", "/api/mcp"}
 
     class AGCHttpHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        mcp_server_ref = mcp_server
+        ai_harness_ref = ai_harness
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -233,6 +240,30 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
         def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
             raw = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
             self._send_bytes(status, raw, "application/json; charset=utf-8")
+
+        def _send_sse_stream(self, event_iter) -> None:
+            """以标准 SSE 流逐事件推送 AI Harness 推理、工具轨迹与审批卡片。"""
+            self.close_connection = True
+            try:
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                for ev in event_iter:
+                    chunk = f"data: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n".encode("utf-8")
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except _CLIENT_DISCONNECT_ERRORS:
+                return
+            except Exception as exc:
+                try:
+                    err_chunk = f"data: {json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n".encode("utf-8")
+                    self.wfile.write(err_chunk)
+                    self.wfile.flush()
+                except Exception:
+                    pass
 
         def _read_json_body(self) -> Dict[str, Any]:
             raw_len = (self.headers.get("Content-Length") or "0").strip()
@@ -355,6 +386,15 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                     }
                     raw = json.dumps(info, ensure_ascii=False).encode("utf-8")
                     self._send_mcp_response(HTTPStatus.OK, raw, "application/json; charset=utf-8")
+                    return
+
+                if path == "/api/ai/config":
+                    self._send_json({"ok": True, "config": ai_harness.get_public_config()})
+                    return
+
+                if path == "/api/ai/presets":
+                    lang = (qs.get("lang") or ["zh-CN"])[0]
+                    self._send_json({"ok": True, "presets": ai_harness.get_presets(lang)})
                     return
 
                 if path == "/api/snapshot":
@@ -787,6 +827,41 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                 if path == "/api/agc/logs/clear":
                     deleted = service.store.clear_control_logs()
                     self._send_json({"ok": True, "deleted": deleted})
+                    return
+
+                if path == "/api/ai/config":
+                    saved = ai_harness.update_config(body)
+                    self._send_json({"ok": True, "config": saved})
+                    return
+
+                if path == "/api/ai/test":
+                    res = ai_harness.test_connection(body if body else None)
+                    self._send_json(res)
+                    return
+
+                if path == "/api/ai/sessions/reset":
+                    existed = ai_harness.reset_session(str(body.get("session_id") or ""))
+                    self._send_json({"ok": True, "reset": existed})
+                    return
+
+                if path == "/api/ai/chat":
+                    self._send_sse_stream(
+                        ai_harness.stream_chat(
+                            session_id=str(body.get("session_id") or ""),
+                            message=str(body.get("message") or ""),
+                            page=str(body.get("page") or "wallboard"),
+                            lang=str(body.get("lang") or "zh-CN"),
+                        )
+                    )
+                    return
+
+                if path == "/api/ai/approve":
+                    self._send_sse_stream(
+                        ai_harness.stream_approve(
+                            approval_id=str(body.get("approval_id") or ""),
+                            approved=bool(body.get("approved", False)),
+                        )
+                    )
                     return
 
                 self._send_json({"ok": False, "error": f"未知接口: {path}"}, HTTPStatus.NOT_FOUND)

@@ -200,3 +200,12 @@ Web HMI 已拆分为独立 HTML 页面，根路径 `/` 只负责跳转到 `/over
 | `agc_cmd_*` | YT/YK 指令台账、轨迹追踪与人工遥控/遥调下发 | `agc_cmd_list_commands`、`agc_cmd_execute_manual` | 人工下发为 `[高危·写库/控机·需confirm=true]` |
 | `agc_sys_*` | 控制/运行告警日志检索、系统运行参数、历史留存清理与日志清空 | `agc_sys_query_logs`、`agc_sys_runtime_settings`、`agc_sys_maintain_history` | 清理历史与清空日志为 `[高危·写库/控机·需confirm=true]` |
 
+## AI 助手弹窗（DeepSeek + Agent Harness）
+
+Web HMI 顶栏已内置非阻塞可拖拽的 **AI 助手弹窗**（快捷键 `Ctrl+K` 呼出），由纯标准库引擎 [agc_ai_harness.py](agc_ai_harness.py) 与前端 [08-ai-assistant.js](web/hmi/js/08-ai-assistant.js) 驱动：
+
+- **模型接入**：支持环境变量 `DEEPSEEK_API_KEY`（可选 `DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL`）或在弹窗右上角「模型配置」中保存 `deepseek-chat` / `deepseek-reasoner` / 自定义 OpenAI 兼容网关并一键测试连通性；未配置 Key 时自动回退本地规则编排模式，仍可调用真实 MCP 工具完成巡检、四方案比选、弃电诊断与暴风雪推演。
+- **Agent Harness 闭环**：自动注入当前页与实时态势上下文，支持最多 8 步多轮 MCP 工具调用（SSE 实时展示思考过程与每步工具入参/耗时/摘要）；对 6 类高危控机/写库操作强制剥离模型 `confirm` 参数并弹出 **Human-in-the-Loop 高危审批卡**，经值班员二次确认后方可执行并自动刷新 HMI 主画面。
+- **接口端点**：`GET/POST /api/ai/config`、`POST /api/ai/test`、`GET /api/ai/presets`、`POST /api/ai/chat`（SSE）、`POST /api/ai/approve`（SSE）、`POST /api/ai/sessions/reset`。
+- **单测验证**：`.\.venv\Scripts\python.exe -X utf8 -m unittest tests/test_agc_ai_harness.py -v`（全量 75 项测试在 Python 3.11.9 下全部通过）。
+
