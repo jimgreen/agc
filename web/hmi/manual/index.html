@@ -187,9 +187,10 @@
       /* 桌面预览骨架：左侧悬浮目录 + 右侧标准 210mm A4 纸张流 */
       .doc-shell {
         max-width: 1160px;
+        width: 100%;
         margin: 0 auto;
         display: grid;
-        grid-template-columns: 248px 210mm;
+        grid-template-columns: 248px minmax(0, 210mm);
         justify-content: center;
         gap: 24px;
         padding: 24px 16px 60px;
@@ -255,7 +256,8 @@
 
       /* 标准 210mm A4 纸面容器 */
       .doc-main {
-        width: 210mm;
+        width: 100%;
+        max-width: 210mm;
         min-width: 0;
         display: flex;
         flex-direction: column;
@@ -264,7 +266,8 @@
 
       /* 第 1 页：标准 A4 独立封面页 */
       .a4-cover-sheet {
-        width: 210mm;
+        width: 100%;
+        max-width: 210mm;
         min-height: 297mm;
         padding: 24mm 20mm 22mm;
         background: var(--bg-paper);
@@ -523,8 +526,13 @@
       .callout.is-ok { border-left-color: var(--ok); background: var(--ok-soft); }
       .callout strong { display: inline-block; margin-right: 4px; }
 
-      /* 针对 A4 180mm 版心精确适配的操作截图框 */
+      /* 针对 A4 180mm 版心精确适配的操作截图框（严格防超宽铁律） */
       figure.doc-shot {
+        display: block;
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        box-sizing: border-box;
         margin: 10px 0 14px;
         border: 1px solid var(--border);
         border-radius: 6px;
@@ -534,6 +542,8 @@
       figure.doc-shot img {
         display: block;
         width: 100%;
+        max-width: 100%;
+        height: auto;
         max-height: 92mm;
         object-fit: contain;
         background: #0b1322;
@@ -547,18 +557,27 @@
         background: var(--bg-paper);
         border-top: 1px solid var(--border-light);
         text-align: center;
+        overflow-wrap: anywhere;
       }
 
       .shot-grid-2 {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
         gap: 10px;
       }
+      .shot-grid-2 > * { min-width: 0; max-width: 100%; }
       .shot-grid-2 figure.doc-shot { margin: 6px 0 10px; }
       .shot-grid-2 figure.doc-shot img { max-height: 54mm; }
 
       /* 分步示例教学卡片 */
       .tutorial-box {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        box-sizing: border-box;
         border: 1px solid var(--border);
         border-radius: 8px;
         padding: 13px 15px;
@@ -591,6 +610,10 @@
       }
 
       .step-card {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        box-sizing: border-box;
         background: var(--bg-paper);
         border: 1px solid var(--border-light);
         border-radius: 6px;
@@ -695,17 +718,25 @@
 
       @media (max-width: 1120px) {
         .doc-shell {
-          grid-template-columns: 1fr;
+          grid-template-columns: minmax(0, 1fr);
           max-width: 218mm;
         }
-        .doc-toc { position: static; max-height: none; width: 210mm; margin: 0 auto; }
-        .doc-main { margin: 0 auto; }
+        .doc-toc { position: static; max-height: none; width: 100%; max-width: 210mm; margin: 0 auto; }
+        .doc-main { width: 100%; max-width: 210mm; margin: 0 auto; }
       }
 
-      /* 标准 A4 纸张打印与 PDF 渲染专用规则 */
+      /* 标准 A4 纸张打印与 PDF 渲染专用规则（严格贴合 180mm 内容版心，严禁任何元素超宽） */
+      @page {
+        size: A4 portrait;
+        margin: 16mm 15mm;
+      }
       @media print {
         html, body {
-          width: 210mm;
+          width: 100% !important;
+          max-width: 100% !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          overflow-x: hidden !important;
           background: #ffffff !important;
           color: #111827 !important;
           font-size: 10.5pt;
@@ -714,16 +745,18 @@
         .doc-shell {
           display: block;
           width: 100%;
-          max-width: none;
+          max-width: 100%;
           padding: 0;
           margin: 0;
         }
         .doc-main {
           width: 100%;
+          max-width: 100%;
           display: block;
         }
         .a4-cover-sheet {
           width: 100%;
+          max-width: 100%;
           min-height: 258mm;
           padding: 10mm 4mm 6mm;
           border: none !important;
@@ -733,6 +766,7 @@
         }
         .a4-toc-sheet {
           width: 100%;
+          max-width: 100%;
           padding: 2mm 0 6mm;
           border: none !important;
           box-shadow: none !important;
@@ -741,6 +775,7 @@
         }
         .chapter-card {
           width: 100%;
+          max-width: 100%;
           padding: 0;
           margin: 0 0 16pt;
           border: none !important;
@@ -769,10 +804,11 @@
           page-break-inside: avoid;
           break-inside: avoid;
         }
-        figure.doc-shot img { max-height: 86mm; }
-        .step-card figure.doc-shot img { max-height: 78mm; }
-        .shot-grid-2 { grid-template-columns: 1fr 1fr; }
-        .shot-grid-2 figure.doc-shot img { max-height: 50mm; }
+        figure.doc-shot { width: 100% !important; max-width: 100% !important; }
+        figure.doc-shot img { width: 100% !important; max-width: 100% !important; height: auto !important; max-height: 84mm; }
+        .step-card figure.doc-shot img { max-height: 76mm; }
+        .shot-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; width: 100% !important; max-width: 100% !important; }
+        .shot-grid-2 figure.doc-shot img { max-height: 48mm; }
       }
     </style>
   </head>
@@ -781,7 +817,7 @@
       <div class="doc-brand">
         <span class="doc-brand-bar"></span>
         <h1>秦岭微电网 AGC 控制系统 · 软件使用说明书</h1>
-        <span class="doc-badge">A4 标准打印版 · v2.4</span>
+        <span class="doc-badge">A4 标准打印版 · v2.5</span>
       </div>
       <div class="doc-actions">
         <input id="docSearchInput" class="doc-search" type="search" placeholder="搜索章节或关键字..." />
@@ -821,6 +857,7 @@
           <li><a class="toc-sub" href="#tut7">示例 7：单机偏差审计与回放</a></li>
           <li><a class="toc-sub" href="#tut8">示例 8：方案备份与历史瘦身</a></li>
           <li><a class="toc-sub" href="#tut9">示例 9：控制评价与四方案比选</a></li>
+          <li><a class="toc-sub" href="#tut10">示例 10：AI 助手工作台全流程</a></li>
           <li><a href="#ch15">第 15 章 MCP、AI 助手与单测</a></li>
           <li><a href="#ch16">第 16 章 常见问题排查与接口表</a></li>
           <li><a href="#ch17">第 17 章 项目总结</a></li>
@@ -831,7 +868,7 @@
         <!-- 第 1 页：标准 A4 封面 -->
         <section class="a4-cover-sheet" id="coverPage">
           <div class="cover-top">
-            <span>DOC-QL-AGC-UM-V2.4</span>
+            <span>DOC-QL-AGC-UM-V2.5</span>
             <span>A4 STANDARD EDITION · 210 × 297 mm</span>
           </div>
 
@@ -840,13 +877,13 @@
             <h2 class="cover-title">中国南极秦岭站交直流混合氢能微电网<br />AGC 控制系统</h2>
             <p class="cover-subtitle">软件使用说明书（实机图文、MCP 接入与多并发 DeepSeek AI 助手版）</p>
             <p class="cover-lead">
-              本说明书按标准 A4 纵向装订规格编排，面向秦岭站微电网运行值班员、现场调试工程师、AI 智能体集成开发者与系统维护人员。全书围绕真实在运系统界面，逐项说明全部 10 个功能模块、五维控制效果评价、同断面四方案横向对比、6 类核心整定弹窗、标准 Streamable HTTP MCP 服务（28 工具）、支持 8 向自由缩放/历史管理/独立结果页/指令排队热插入及 50+ 人并发隔离的 DeepSeek + Agent Harness AI 助手工作台与 77 项自动化单元测试体系，并配套 9 个完整业务场景的分步操作教程（共 48 幅实机截图），可直接用于现场值班查阅、培训与纸质打印归档。
+              本说明书按标准 A4 纵向装订规格编排，面向秦岭站微电网运行值班员、现场调试工程师、AI 智能体集成开发者与系统维护人员。全书围绕真实在运系统界面，逐项说明全部 10 个功能模块、五维控制效果评价、同断面四方案横向对比、6 类核心整定弹窗、标准 Streamable HTTP MCP 服务（28 工具）、支持 8 向自由缩放/历史管理/独立结果页/指令排队热插入及 50+ 人并发隔离的 DeepSeek + Agent Harness AI 助手工作台与 77 项自动化单元测试体系，并配套 10 个完整业务场景的分步操作教程（全书共 59 幅带步骤标注实机截图，每项操作均有图可查），可直接用于现场值班查阅、培训与纸质打印归档。
             </p>
             <div class="hero-meta-grid">
               <div class="hero-stat"><span>微电网母线架构</span><strong>DC 750V + AC 380V 混合孤岛</strong></div>
               <div class="hero-stat"><span>纳入调控设备规模</span><strong>29 台多能受控机组（500+ 测点）</strong></div>
               <div class="hero-stat"><span>AI 智能调度助手</span><strong>DeepSeek + Harness（50+ 并发隔离）</strong></div>
-              <div class="hero-stat"><span>图文与验证规模</span><strong>17 章正文 · 48 幅截图 · 77 项单测</strong></div>
+              <div class="hero-stat"><span>图文与验证规模</span><strong>17 章正文 · 59 幅截图 · 77 项单测</strong></div>
             </div>
           </div>
 
@@ -854,7 +891,7 @@
             <tbody>
               <tr>
                 <th>适用工程站点</th><td>中国南极秦岭站（罗斯海恩克斯堡岛）清洁能源微电网</td>
-                <th>文档版本</th><td>v2.4（A4 印刷装订版）</td>
+                <th>文档版本</th><td>v2.5（A4 印刷装订版）</td>
               </tr>
               <tr>
                 <th>运行与 AI / MCP 入口</th><td><code>http://127.0.0.1:8765/</code> · <code>POST /mcp</code> · <code>Ctrl+K</code></td>
@@ -884,7 +921,7 @@
             </div>
             <div>
               <a class="paper-toc-item" href="#ch13"><span>第 13 章 运行日志与系统后台参数维护</span><small>13</small></a>
-              <a class="paper-toc-item" href="#ch14"><span>第 14 章 现场实操示例教学（9 个分步案例）</span><small>14</small></a>
+              <a class="paper-toc-item" href="#ch14"><span>第 14 章 现场实操示例教学（10 个分步案例）</span><small>14</small></a>
               <a class="paper-toc-item is-sub" href="#tut1"><span>· 示例 1：日常接班巡检、试算与投闭环</span><small>14.1</small></a>
               <a class="paper-toc-item is-sub" href="#tut2"><span>· 示例 2：下降暴风雪大风切出沙盘推演</span><small>14.2</small></a>
               <a class="paper-toc-item is-sub" href="#tut3"><span>· 示例 3：录入 96 点计划曲线并投跟踪</span><small>14.3</small></a>
@@ -894,6 +931,7 @@
               <a class="paper-toc-item is-sub" href="#tut7"><span>· 示例 7：单机偏差双线审计与周期回放</span><small>14.7</small></a>
               <a class="paper-toc-item is-sub" href="#tut8"><span>· 示例 8：整站 JSON 备份与历史库瘦身</span><small>14.8</small></a>
               <a class="paper-toc-item is-sub" href="#tut9"><span>· 示例 9：控制评价与四方案同断面比选</span><small>14.9</small></a>
+              <a class="paper-toc-item is-sub" href="#tut10"><span>· 示例 10：AI 助手工作台排队热插入与历史管理</span><small>14.10</small></a>
               <a class="paper-toc-item" href="#ch15"><span>第 15 章 MCP 服务、DeepSeek AI 助手与单测</span><small>15</small></a>
               <a class="paper-toc-item" href="#ch16"><span>第 16 章 现场常见问题排查与接口速查表</span><small>16</small></a>
               <a class="paper-toc-item" href="#ch17"><span>第 17 章 项目总结</span><small>17</small></a>
@@ -1057,10 +1095,16 @@ py -3.11 -m venv .venv
           <p>
             夜间监控室光线暗时推荐使用默认的「极光星穹」或「精密暗黑」等深色主题，不刺眼；白天写报告、截论文图或现场强光环境下，可在右上角偏好菜单一键切换为「云雾青瓷」、「北欧冰晶」、「工程蓝图」等浅色主题，所有折线图、拓扑图和表格都会同步切换配色。
           </p>
-          <figure class="doc-shot">
-            <img src="/manual/assets/05-theme-light-mist.jpg" alt="浅色主题云雾青瓷全屏效果" loading="lazy" />
-            <figcaption>图 3-4 切换为浅色主题「云雾青瓷」后的主页效果（图表网格、拓扑卡片与状态色自动适配浅底高对比度）</figcaption>
-          </figure>
+          <div class="shot-grid-2">
+            <figure class="doc-shot">
+              <img src="/manual/assets/05-theme-light-mist.jpg" alt="浅色主题云雾青瓷全屏效果" loading="lazy" />
+              <figcaption>图 3-4 切换浅色主题「云雾青瓷」后的主页效果（图表与拓扑卡片自动适配浅底高对比度）</figcaption>
+            </figure>
+            <figure class="doc-shot">
+              <img src="/manual/assets/05b-i18n-english.jpg" alt="一键切换英文界面多语言实机效果" loading="lazy" />
+              <figcaption>图 3-5 一键切换英文（EN）后的全界面实时翻译效果（同步支持简中 / 英文 / 俄文）</figcaption>
+            </figure>
+          </div>
         </section>
 
         <!-- ==================== 第 4 章 ==================== -->
@@ -1335,9 +1379,9 @@ py -3.11 -m venv .venv
 
         <!-- ==================== 第 14 章：9 大实战示例教学（步步有图） ==================== -->
         <section class="chapter-card" id="ch14">
-          <h2><span class="ch-num">14</span> 第 14 章 现场实操示例教学（9 个完整案例 · 每步配实机截图）</h2>
+          <h2><span class="ch-num">14</span> 第 14 章 现场实操示例教学（10 个完整案例 · 每步配实机截图）</h2>
           <p>
-            下面把现场值班和调试最常遇到的 9 类工作拆成具体步骤，每一步都在真实界面上用红色序号标出了操作位置和核对重点，照着做就能上手。
+            下面把现场值班、调试与 AI 智能体协同最常遇到的 10 类工作拆成具体步骤，每一步都在真实界面上用红色序号标出了操作位置和核对重点，无图无真相，照着做就能上手。
           </p>
 
           <!-- 案例 1 -->
@@ -1681,6 +1725,51 @@ py -3.11 -m venv .venv
               </figure>
             </div>
           </div>
+
+          <!-- 案例 10 -->
+          <div class="tutorial-box" id="tut10">
+            <div class="tutorial-head">
+              <h3>示例教学 10：使用 AI 助手工作台执行四方案比选、排队热插入、独立结果页与历史管理</h3>
+              <span class="tut-tag">AI 智能调度工作台 · 共 4 步</span>
+            </div>
+            <p><strong>适用场景：</strong>多名值班员同时使用各自浏览器进行接班巡检、策略比选与异常处理，需要在不遮挡主画面的前提下自由缩放窗口、连续下达多条指令排队或向执行中任务临时热插入补充要求，并在独立结果页导出或打印归档。</p>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 1 步</span> 呼出 AI 助手工作台并一键触发「四方案同断面比选」</div>
+              <p>点击主画面顶栏<strong>「AI 助手」</strong>按钮（或按快捷键 <code>Ctrl+K</code>）呼出非阻塞工作台，可按需拖拽四边/四角自由缩放大小；点击底部快捷芯片<strong>「四方案同断面比选」</strong>（或自由输入自然语言），日志区即刻流式展示调用的 MCP 工具、执行耗时与结构化四方案对比结论。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut10-step1.jpg" alt="示例10第1步：呼出AI助手工作台并执行四方案同断面比选" loading="lazy" />
+                <figcaption>示例 10 - 第 1 步：点击顶栏「AI 助手」呼出工作台，一键运行四方案比选并查看实时 MCP 工具调用轨迹</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 2 步</span> 任务运行中继续发指令排队、点击「↳ 插入当前」热注入或中止任务</div>
+              <p>当上一条分析仍在执行时，继续发送的新指令会自动进入输入框上方的可折叠<strong>「等候序列」</strong>托盘，支持拖拽及上下箭头调整顺序、撤回编辑或直接删除；若希望正在跑的任务立即补充新要求，点击该排队项的绿色<strong>「↳ 插入当前」</strong>即可实时热注入（Steer）；如需中途取消长任务，点右下角<strong>「停止」</strong>即可优雅中止并自动出队执行下一条。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut10-step2.jpg" alt="示例10第2步：在等候序列排队调序并点击插入当前热注入指令" loading="lazy" />
+                <figcaption>示例 10 - 第 2 步：利用「等候序列」排队、拖拽调序、点击「↳ 插入当前」热注入或点「停止」中止当前任务</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 3 步</span> 切至独立「结果」页或「分屏」专注审阅并复制 / 导出 / 打印 PDF</div>
+              <p>点击顶部单行分页栏的<strong>「结果」</strong>（<code>Alt+2</code>）或宽屏<strong>「分屏」</strong>（<code>Alt+S</code>），即可在干净独立的直览视图里阅读完整诊断表格与报告；右上工具栏支持「上一份 / 下一份」（<code>Alt+← / Alt+→</code>）翻阅历次结果，以及一键<strong>复制</strong>、<strong>打印 / 另存 PDF</strong> 或<strong>导出</strong>归档。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut10-step3.jpg" alt="示例10第3步：在独立结果页翻阅历次报告并复制打印导出" loading="lazy" />
+                <figcaption>示例 10 - 第 3 步：切换至独立「结果」页专注审阅完整报告，支持上一份/下一份切换与复制/打印/导出</figcaption>
+              </figure>
+            </div>
+
+            <div class="step-card">
+              <div class="step-title"><span class="step-pill">第 4 步</span> 在左侧历史侧栏关键词检索高亮、右键填入重发或定点删除</div>
+              <p>在左侧「历史指令」侧栏搜索框输入关键词（如 <code>四方案</code>）即可即时高亮命中文本并叠加时间/状态过滤；在任意历史记录上点击<strong>右键</strong>，可选择「填入编辑重发」、「删除该条历史」、「删除当前筛选」或「清空历史指令」（当前会话严格隔离，且运行中任务自动受保护无法误删）。</p>
+              <figure class="doc-shot">
+                <img src="/manual/assets/tut10-step4.jpg" alt="示例10第4步：历史侧栏关键词高亮搜索与右键菜单管理" loading="lazy" />
+                <figcaption>示例 10 - 第 4 步：在左侧历史侧栏检索高亮历史记录，通过右键菜单填入重发、定点删除或清空本会话历史</figcaption>
+              </figure>
+            </div>
+          </div>
         </section>
 
         <!-- ==================== 第 15 章：MCP 服务、DeepSeek AI 助手与自动化单测 ==================== -->
@@ -1751,6 +1840,10 @@ python -X utf8 run_agc_mcp.py --transport stdio --mode auto</code></pre>
             <li><strong>只读 Resources（5 项）：</strong><code>agc://health</code>（服务健康态）、<code>agc://snapshot/summary</code>（全站态势摘要）、<code>agc://control/latest</code>（最新策略与评价）、<code>agc://device-configs</code>（29 台设备三态总览）、<code>agc://presets</code>（内置预设与默认降额折线）。</li>
             <li><strong>专家 Prompts（3 项）：</strong><code>shift_handover_inspection</code>（标准接班巡检）、<code>optimize_dispatch_scheme</code>（同断面四方案绿电消纳比选）、<code>blizzard_contingency_drill</code>（南极下降暴风雪反事故沙盘与复位）。</li>
           </ul>
+          <figure class="doc-shot">
+            <img src="/manual/assets/19a-mcp-endpoint-live.jpg" alt="Streamable HTTP MCP GET /mcp 实时能力探活与 /api/health 元数据实机响应" loading="lazy" />
+            <figcaption>图 15-1 Streamable HTTP MCP 实时探活（<code>GET /mcp</code> 与 <code>GET /api/health</code> 实机返回 28 工具、5 资源与 3 提示词元数据）</figcaption>
+          </figure>
 
           <h3>15.3 模块前缀命名规范与 28 个工具安全分级</h3>
           <p>
@@ -1815,6 +1908,33 @@ python -X utf8 run_agc_mcp.py --transport stdio --mode auto</code></pre>
             <li><strong>实时态势自动挂载、6 大高频任务与高危人工审批：</strong>自动注入当前页面、环路模式、最新周期、五维评级与气象快照；顶部内置 6 大一键快捷任务（接班巡检、四方案比选、弃电诊断、暴风雪推演、单机偏差排查、绿电优先预演）；通过 SSE 实时推送深度思考链与工具执行轨迹；对 6 类高危控机/写库操作强制剥离模型 <code>confirm</code> 参数并挂起 <strong>Human-in-the-Loop 高危审批卡</strong>，经值班员二次确认后才由后端注入 <code>confirm=true</code> 执行并刷新主画面。</li>
             <li><strong>50+ 人独立并发隔离与免 Key 离线可用：</strong>后端按 <code>session_id</code> 全链路隔离上下文、每用户独立会话锁（跨用户零阻塞）、活跃任务、热插入、中止及高危审批归属校验；历史数据落盘至独立 <strong>SQLite WAL 并发库</strong>（<code>agc_ai_history.db</code>，与 <code>agc.db</code> 物理隔离，启用 <code>WAL</code> 与 <code>busy_timeout=10000</code>），HTTP 监听队列扩容至 <code>256</code>，支持不少于 50 名用户同时独立交互零冲突；未配置 API Key 时自动回退<strong>本地规则编排模式</strong>，仍可调用真实 MCP 工具生成结构化报告。</li>
           </ul>
+
+          <figure class="doc-shot">
+            <img src="/manual/assets/19-ai-workbench-main.jpg" alt="AI 助手工作台主界面：8向自由缩放、独立会话ID、历史侧栏、快捷任务与流式MCP工具轨迹" loading="lazy" />
+            <figcaption>图 15-2 AI 助手工作台主界面（顶栏拖拽复位与 8 向缩放、独立并发会话 ID、左侧历史侧栏、SSE 流式 MCP 工具轨迹与 6 大快捷任务）</figcaption>
+          </figure>
+
+          <div class="shot-grid-2">
+            <figure class="doc-shot">
+              <img src="/manual/assets/20-ai-result-split.jpg" alt="AI 助手单行分页与宽屏分屏直览结果页" loading="lazy" />
+              <figcaption>图 15-3 单行分页切换「日志 / 结果 / 分屏」：右侧独立结果直览页与上一份/下一份/复制/打印/导出工具栏</figcaption>
+            </figure>
+            <figure class="doc-shot">
+              <img src="/manual/assets/21-ai-queue-steer.jpg" alt="AI 助手等候序列排队托盘与热插入当前任务" loading="lazy" />
+              <figcaption>图 15-4 指令排队「等候序列」托盘：支持拖拽调序、点击「↳ 插入当前」热注入（Steer）、撤回编辑与停止中止</figcaption>
+            </figure>
+          </div>
+
+          <div class="shot-grid-2">
+            <figure class="doc-shot">
+              <img src="/manual/assets/22-ai-history-ctx.jpg" alt="左侧历史指令搜索高亮与右键菜单操作" loading="lazy" />
+              <figcaption>图 15-5 左侧历史指令侧栏：关键词高亮检索、时间/状态过滤及右键「填入编辑重发 / 删除单条 / 删除筛选 / 清空」</figcaption>
+            </figure>
+            <figure class="doc-shot">
+              <img src="/manual/assets/23-ai-config-and-theme.jpg" alt="DeepSeek 模型配置抽屉与浅色主画面主题同步" loading="lazy" />
+              <figcaption>图 15-6 弹窗内配置 DeepSeek 模型/网关/脱敏 Key 并测试连通，切换主画面「云雾青瓷」浅色主题时工作台 100% 实时跟随</figcaption>
+            </figure>
+          </div>
 
           <h3>15.5 自动化单元测试体系与回归验证方法</h3>
           <p>

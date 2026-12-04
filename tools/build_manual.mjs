@@ -260,20 +260,21 @@ async function captureAllScreenshots() {
       { sel: ".wb-card-rank", text: "本周期控制指令增减榜", pos: "inside-top" },
     ], 700);
 
-    // 2. 顶栏与偏好菜单展开（展示说明书入口、下载入口、三语与 16 套主题）
+    // 2. 顶栏与偏好菜单展开（展示 AI 助手入口、说明书入口、下载入口、三语与 16 套主题）
     await cdp.evalJs(`document.getElementById('prefsMenuBtn').click();`);
     await shot("02-topbar-and-prefs.jpg", [
       { sel: ".topbar-status-strip", text: "控制环路 · 运行态 · 周期 · 时钟", pos: "bottom" },
+      { sel: "#topbarAiAssistantBtn", text: "AI 助手工作台 (Ctrl+K)", pos: "bottom" },
       { sel: "#topbarManualLink", text: "在线图文说明书入口", pos: "bottom" },
       { sel: "#topbarEmergencyStopBtn", text: "一键紧急停控 (E-Stop)", pos: "bottom" },
       { sel: "#prefsPopover", text: "三语切换 · 16 套风格 · 说明书 HTML/PDF 下载", pos: "left" },
     ], 450);
     await cdp.evalJs(`closeAllPopMenus();`);
 
-    // 3. 高质感侧边栏（内嵌展开态）
+    // 3. 高质感侧边栏（内嵌展开态 · 多级目录字号梯度与引导竖线）
     await cdp.evalJs(`await switchPage('overview'); setSidebarMode('embed', true); setSidebarRail(false, true);`);
     await shot("03-sidebar-expanded.jpg", [
-      { sel: "#appSidebar", text: "三组手风琴导航 + GPU 滑动指示器", pos: "right" },
+      { sel: "#appSidebar", text: "多级目录字号梯度（一级14px加粗 / 二级12px缩进引导线）", pos: "right" },
       { sel: "#sidebarModeGroup", text: "悬浮 / 内嵌双模式切换", pos: "right" },
       { sel: "#sidebarRailToggle", text: "一键收起为 56px 紧凑图标轨", pos: "right" },
     ], 600);
@@ -287,17 +288,25 @@ async function captureAllScreenshots() {
     `);
     await shot("04-sidebar-rail-flyout.jpg", [
       { sel: "#appSidebar", text: "56px 紧凑图标轨（居中防抖）", pos: "right" },
-      { sel: "#sidebarFlyout", text: "脱离文档流防裁切浮出子菜单 (Flyout)", pos: "right" },
+      { sel: "#sidebarFlyout", text: "防裁切浮出子菜单（一级13px / 二级12px分层）", pos: "right" },
     ], 350);
-    await cdp.evalJs(`hideSidebarFlyout(true); setSidebarRail(false, true); setSidebarMode('float', true); closeFloatingSidebar(true);`);
+    await cdp.evalJs(`if (typeof hideSidebarFlyout === 'function') hideSidebarFlyout(true); const fl = document.getElementById('sidebarFlyout'); if (fl) fl.hidden = true; setSidebarRail(false, true); setSidebarMode('float', true); closeFloatingSidebar(true);`);
 
-    // 5. 浅色主题（云雾青瓷）与多语言展示
+    // 5. 浅色主题（云雾青瓷）
     await cdp.evalJs(`applyThemeChoice('celestial-mist', false);`);
     await shot("05-theme-light-mist.jpg", [
       { sel: ".overview-kpi-bar", text: "浅色主题（云雾青瓷）高对比自适应渲染", pos: "bottom" },
       { sel: ".energy-flow-panel", text: "SVG 潮流图与左右卡片自动适配浅色令牌", pos: "inside-top" },
     ], 550);
     await cdp.evalJs(`applyThemeChoice('celestial-aurora', false);`);
+
+    // 5b. 英文三语实时切换实机效果
+    await cdp.evalJs(`document.querySelector('#langSegmented button[data-lang="en-US"]')?.click();`);
+    await shot("05b-i18n-english.jpg", [
+      { sel: ".topbar-status-strip", text: "一键实时切换英文 (en-US) 全局状态与菜单", pos: "bottom" },
+      { sel: ".overview-kpi-bar", text: "全站指标、潮流图与底栏同步多语言翻译", pos: "bottom" },
+    ], 550);
+    await cdp.evalJs(`document.querySelector('#langSegmented button[data-lang="zh-CN"]')?.click();`);
 
     // 6. 主页左中右对称三栏全景
     await cdp.evalJs(`document.querySelector('#ovBottomTabs button[data-ov-tab="summary"]').click();`);
@@ -726,8 +735,17 @@ async function captureAllScreenshots() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "apply_preset", preset: "standard" }),
     }).catch(() => {});
+
+    // ==================== 第三部分：MCP 探活、AI 助手工作台全功能（6 张）与示例教学 10（4 张） ====================
+    await captureAiAndMcpShots(cdp, shot);
   } finally {
     await cdp.close();
+    // 清理拍摄临时 AI 会话历史
+    await fetch(`${BASE_URL}/api/ai/history/clear`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: "__manual_cap_ai__" }),
+    }).catch(() => {});
     // 最终兜底确保服务处于干净开环与实测环境
     await fetch(`${BASE_URL}/api/agc/environment`, {
       method: "POST",
@@ -743,6 +761,297 @@ async function captureAllScreenshots() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "set_mode", loop_mode: "open" }),
+    }).catch(() => {});
+  }
+}
+
+async function captureAiAndMcpShots(cdp, shot) {
+  const capSid = "__manual_cap_ai__";
+  // 先清空可能残留的拍摄会话历史
+  await fetch(`${BASE_URL}/api/ai/history/clear`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: capSid }),
+  }).catch(() => {});
+
+  // 19a. MCP Streamable HTTP 端点 GET /mcp 实时探活能力卡片截图
+  const mcpProbe = await fetch(`${BASE_URL}/mcp`).then((r) => r.json());
+  const healthProbe = await fetch(`${BASE_URL}/api/health`).then((r) => r.json());
+  await cdp.evalJs(`
+    const ov = document.createElement('div');
+    ov.id = '__mcpProbePreviewOverlay';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483600;background:#0b1220;color:#e2e8f0;padding:34px 44px;font-family:"Inter","Microsoft YaHei",sans-serif;display:grid;grid-template-columns:1fr 1fr;gap:24px;box-sizing:border-box;';
+    const mkCard = (id, title, badge, url, obj) => {
+      const pre = JSON.stringify(obj, null, 2).replace(/</g, '&lt;');
+      return '<div id="' + id + '" style="background:#111c30;border:1px solid #263959;border-radius:14px;padding:18px 20px;display:flex;flex-direction:column;gap:10px;box-shadow:0 18px 42px rgba(0,0,0,0.45);overflow:hidden;">'
+        + '<div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #1e3150;padding-bottom:10px;">'
+        + '<strong style="font-size:16px;color:#38bdf8;">' + title + '</strong>'
+        + '<span style="background:rgba(16,185,129,0.16);color:#34d399;border:1px solid rgba(16,185,129,0.45);border-radius:999px;padding:2px 10px;font-size:12px;font-weight:700;">' + badge + '</span>'
+        + '</div>'
+        + '<div style="font-family:Consolas,monospace;font-size:12.5px;color:#93c5fd;background:#09111f;padding:7px 10px;border-radius:8px;border:1px solid #1e2d48;">' + url + '</div>'
+        + '<pre style="margin:0;flex:1;overflow:hidden;font-family:Consolas,monospace;font-size:12px;line-height:1.48;color:#dbeafe;background:#08101c;padding:12px 14px;border-radius:10px;border:1px solid #1a2942;white-space:pre-wrap;">' + pre + '</pre>'
+        + '</div>';
+    };
+    ov.innerHTML = mkCard('__mcpProbeCard', 'Streamable HTTP MCP 实时能力探活响应', 'HTTP 200 OK', 'GET http://127.0.0.1:8765/mcp', ${JSON.stringify(mcpProbe)})
+      + mkCard('__healthProbeCard', 'AGC 主服务健康检查与 MCP 端点元数据', 'LIVE · PID ' + ${JSON.stringify(healthProbe.pid)}, 'GET http://127.0.0.1:8765/api/health', ${JSON.stringify(healthProbe)});
+    document.body.appendChild(ov);
+  `);
+  await shot("19a-mcp-endpoint-live.jpg", [
+    { sel: "#__mcpProbeCard", num: 1, text: "GET /mcp 实时返回协议版本、28 个工具、5 项资源与 3 项提示词计数", pos: "inside-top" },
+    { sel: "#__healthProbeCard", num: 2, text: "GET /api/health 同步暴露 PID、四库路径与 MCP 双挂载端点", pos: "inside-top" },
+  ], 300);
+  await cdp.evalJs(`document.getElementById('__mcpProbePreviewOverlay')?.remove();`);
+
+  // 回到大屏并打开 AI 助手工作台，绑定隔离拍摄会话 ID
+  await cdp.evalJs(`
+    await switchPage('wallboard');
+    applyThemeChoice('celestial-aurora', false);
+    document.querySelector('#langSegmented button[data-lang="zh-CN"]')?.click();
+    AIAssistantState.sessionId = ${JSON.stringify(capSid)};
+    localStorage.setItem('agcAiSessionId', ${JSON.stringify(capSid)});
+    AIAssistantState.sbOpen = true;
+    AIAssistantState.sbMode = 'docked';
+    AIAssistantState.sbWidth = 248;
+    toggleAiAssistant(true);
+    const panel = document.getElementById('aiAssistantPanel');
+    if (panel) {
+      panel.style.width = '1120px';
+      panel.style.height = '760px';
+      panel.style.left = '390px';
+      panel.style.top = '110px';
+      panel.style.right = 'auto';
+      panel.style.bottom = 'auto';
+    }
+    if (typeof applyAiSbLayout === 'function') applyAiSbLayout();
+    if (typeof refreshAiHistoryFromServer === 'function') await refreshAiHistoryFromServer();
+  `);
+  await sleep(500);
+
+  // 通过真实后端接口执行 2 条指令（接班巡检 + 四方案同断面比选），沉淀真实历史、工具轨迹与结构化结果
+  await cdp.evalJs(`
+    const sendReal = async (text) => {
+      const inp = document.getElementById('aiInput');
+      inp.value = text;
+      document.getElementById('aiSendBtn').click();
+      for (let i = 0; i < 60; i++) {
+        await new Promise(r => setTimeout(r, 200));
+        if (!AIAssistantState.busy) break;
+      }
+    };
+    await sendReal('请执行接班全站巡检，核查实时态势与告警');
+    await sendReal('请执行四方案同断面比选并推荐最优方案');
+    if (typeof refreshAiHistoryFromServer === 'function') await refreshAiHistoryFromServer();
+    if (typeof switchAiTab === 'function') switchAiTab('log');
+    const msgs = document.getElementById('aiMessages');
+    if (msgs) msgs.scrollTop = msgs.scrollHeight;
+  `);
+  await sleep(500);
+
+  // 19. AI 助手工作台主界面（8向缩放、历史侧栏、快捷任务、流式 MCP 工具轨迹）
+  await shot("19-ai-workbench-main.jpg", [
+    { sel: "#aiDragHeader", num: 1, text: "顶栏拖拽移动 · 双击复位 · 配置/清空/最大化 · 8向边缘自由缩放", pos: "top" },
+    { sel: "#aiSessionPill", num: 2, text: "独立会话 ID（50+ 并发用户零冲突隔离，支持一键换新会话）", pos: "bottom" },
+    { sel: "#aiHistSidebar", num: 3, text: "左侧历史指令侧栏：搜索高亮、时间/状态过滤与悬停删除", pos: "right" },
+    { sel: "#aiMessages", num: 4, text: "透明 SSE 流式轨迹：实时展示 MCP 工具调用、耗时与结构化结论", pos: "inside-top" },
+    { sel: "#aiPresetBar", num: 5, text: "6 大高频一键巡检 / 比选 / 诊断 / 暴风雪推演快捷任务", pos: "top" },
+  ], 450);
+
+  // tut10-step1：呼出工作台并执行四方案比选
+  await shot("tut10-step1.jpg", [
+    { sel: "#topbarAiAssistantBtn", num: 1, text: "点击顶栏「AI 助手」（或按 Ctrl+K）随时呼出非阻塞工作台", pos: "bottom" },
+    { sel: "#aiPresetBar", num: 2, text: "点击快捷芯片「四方案同断面比选」（或在底部自由输入指令）", pos: "top" },
+    { sel: "#aiMessages", num: 3, text: "实时查看 MCP 工具调用实况与四方案横向对比表格结论", pos: "inside-top" },
+  ], 350);
+
+  // 20. 独立结果页与宽屏分屏视图
+  await cdp.evalJs(`
+    if (typeof switchAiTab === 'function') switchAiTab('split');
+    const resVp = document.getElementById('aiResultViewport');
+    if (resVp) resVp.scrollTop = 0;
+  `);
+  await shot("20-ai-result-split.jpg", [
+    { sel: "#aiTabSplit", num: 1, text: "单行分页一键切换「日志 / 结果 / 分屏」(Alt+1 / Alt+2 / Alt+S)", pos: "top" },
+    { sel: "#aiResultTools", num: 2, text: "结果工具栏：上一份/下一份 (Alt+←/→) · 原文/HTML · 复制 · 打印PDF · 导出", pos: "top" },
+    { sel: "#aiPaneResult", num: 3, text: "独立结果直览页（可拖拽中间分隔轨自由调宽）", pos: "inside-top" },
+  ], 500);
+
+  // tut10-step3：独立结果页审阅与导出
+  await cdp.evalJs(`if (typeof switchAiTab === 'function') switchAiTab('result');`);
+  await shot("tut10-step3.jpg", [
+    { sel: "#aiTabResult", num: 1, text: "切至独立「结果」页（或「分屏」）专注阅读完整诊断报告", pos: "top" },
+    { sel: "#aiResPrevBtn", num: 2, text: "点击「上一份 / 下一份」快速翻阅历次历史诊断结果", pos: "bottom" },
+    { sel: "#aiResDownloadBtn", num: 3, text: "支持一键复制、打印/另存 PDF 或导出 Markdown/HTML 归档", pos: "bottom" },
+  ], 450);
+
+  // 21 & tut10-step2：任务运行中排队托盘、↳ 插入当前（Steer）、调序/撤回/删除与停止
+  await cdp.evalJs(`
+    if (typeof switchAiTab === 'function') switchAiTab('log');
+    AIAssistantState.busy = true;
+    AIAssistantState.queueCollapsed = false;
+    AIAssistantState.queue = [
+      { id: 'q_demo_1', text: '补充核查南极暴风雪 36m/s 切出工况下柴发最低负载裕度', createdAt: Date.now() - 4000 },
+      { id: 'q_demo_2', text: '排查当前是否存在 SCADA 坏数据越限测点并给出处置清单', createdAt: Date.now() - 1000 }
+    ];
+    if (typeof renderAiQueue === 'function') renderAiQueue();
+    const stopBtn = document.getElementById('aiStopBtn');
+    if (stopBtn) stopBtn.hidden = false;
+  `);
+  await shot("21-ai-queue-steer.jpg", [
+    { sel: "#aiQueuePanel", num: 1, text: "任务运行中继续发送指令自动进入「等候序列」托盘（支持拖拽排序）", pos: "top" },
+    { sel: "#aiQueueList .ai-q-btn.is-inject", num: 2, text: "点击「↳ 插入当前」将补充指令实时热注入（Steer）运行中任务", pos: "top" },
+    { sel: "#aiStopBtn", num: 3, text: "点击「停止」可优雅中止当前任务并自动出队执行下一条", pos: "top" },
+  ], 450);
+  await shot("tut10-step2.jpg", [
+    { sel: "#aiQueueList .ai-q-btn.is-inject", num: 1, text: "点击队列项「↳ 插入当前」向执行中任务热插入修正要求", pos: "top" },
+    { sel: "#aiQueueList", num: 2, text: "支持上下移/拖拽调序、撤回至输入框编辑或直接删除排队项", pos: "top" },
+    { sel: "#aiStopBtn", num: 3, text: "需要中断长任务时点「停止」，系统自动衔接待发队列", pos: "top" },
+  ], 300);
+  await cdp.evalJs(`
+    AIAssistantState.busy = false;
+    AIAssistantState.queue = [];
+    if (typeof renderAiQueue === 'function') renderAiQueue();
+    const stopBtn = document.getElementById('aiStopBtn');
+    if (stopBtn) stopBtn.hidden = true;
+  `);
+
+  // 22 & tut10-step4：左侧历史侧栏搜索高亮 + 右键菜单（填入重发/删除单条/删除筛选/清空）
+  await cdp.evalJs(`
+    const sInp = document.getElementById('aiSbSearch');
+    if (sInp) {
+      sInp.value = '四方案';
+      sInp.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await new Promise(r => setTimeout(r, 250));
+    const firstItem = document.querySelector('#aiSbList .ai-sb-item');
+    if (firstItem) {
+      const r = firstItem.getBoundingClientRect();
+      firstItem.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 120, clientY: r.top + 24 }));
+    }
+  `);
+  await shot("22-ai-history-ctx.jpg", [
+    { sel: "#aiSbSearch", num: 1, text: "关键词检索即时高亮命中文本，可叠加时间与状态过滤", pos: "top" },
+    { sel: "#aiSbCtxMenu", num: 2, text: "右键菜单：填入编辑重发 / 删除单条 / 删除当前筛选 / 清空本会话历史", pos: "right" },
+  ], 400);
+  await shot("tut10-step4.jpg", [
+    { sel: "#aiSbSearch", num: 1, text: "输入关键字检索历史指令（或按 ↑/↓ 在输入框翻阅历史）", pos: "top" },
+    { sel: "#aiSbCtxMenu", num: 2, text: "右键历史项可一键「填入编辑重发」或定点删除/清空（运行中自动受保护）", pos: "right" },
+  ], 300);
+  await cdp.evalJs(`
+    document.getElementById('aiSbCtxMenu').hidden = true;
+    const sInp = document.getElementById('aiSbSearch');
+    if (sInp) { sInp.value = ''; sInp.dispatchEvent(new Event('input', { bubbles: true })); }
+  `);
+
+  // 23. DeepSeek 模型配置抽屉 + 浅色主题实时跟随主画面配色
+  await cdp.evalJs(`
+    applyThemeChoice('celestial-mist', false);
+    const drw = document.getElementById('aiConfigDrawer');
+    if (drw) drw.hidden = false;
+  `);
+  await shot("23-ai-config-and-theme.jpg", [
+    { sel: "#aiConfigDrawer", num: 1, text: "弹窗内配置 DeepSeek 模型 / 网关 / 脱敏 API Key 并一键「测试连通」", pos: "bottom" },
+    { sel: "#aiAssistantPanel", num: 2, text: "主画面切换浅色主题「云雾青瓷」后，AI 工作台 100% 同步跟随配色", pos: "left" },
+  ], 500);
+
+  // 还原主画面为默认深色极光主题并关闭 AI 弹窗
+  await cdp.evalJs(`
+    const drw = document.getElementById('aiConfigDrawer');
+    if (drw) drw.hidden = true;
+    toggleAiAssistant(false);
+    applyThemeChoice('celestial-aurora', false);
+  `);
+}
+
+async function captureRefreshScreenshots() {
+  fs.mkdirSync(ASSETS_DIR, { recursive: true });
+  await fetch(`${BASE_URL}/api/agc/environment`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "reset", recalculate: true }),
+  });
+  await fetch(`${BASE_URL}/api/agc/control`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "calculate_once" }),
+  });
+
+  const cdp = await launchHeadlessCdp(9237);
+  try {
+    await cdp.send("Page.enable");
+    await cdp.send("Runtime.enable");
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1920,
+      height: 1080,
+      deviceScaleFactor: 1.25,
+      mobile: false,
+    });
+    await cdp.send("Page.navigate", { url: `${BASE_URL}/` });
+    await sleep(2400);
+    await cdp.evalJs(INJECT_ANNOTATOR_SCRIPT);
+
+    const shot = async (filename, notes = [], waitMs = 450) => {
+      await sleep(waitMs);
+      await cdp.evalJs(`
+        if (!window.__addManualNotes) { ${INJECT_ANNOTATOR_SCRIPT} }
+        window.__addManualNotes(${JSON.stringify(notes)});
+      `);
+      await sleep(160);
+      const { data } = await cdp.send("Page.captureScreenshot", {
+        format: "jpeg",
+        quality: 88,
+      });
+      const outPath = path.join(ASSETS_DIR, filename);
+      fs.writeFileSync(outPath, Buffer.from(data, "base64"));
+      await cdp.evalJs(`window.__clearManualNotes && window.__clearManualNotes();`);
+      console.log(`[Shot] ${filename} (${Math.round(Buffer.byteLength(data, "base64") / 1024)} KB)`);
+    };
+
+    // 刷新 02 / 03 / 04 + 新增 05b
+    await cdp.evalJs(`await switchPage('wallboard'); closeAllPopMenus(); closeFloatingSidebar(true);`);
+    await cdp.evalJs(`document.getElementById('prefsMenuBtn').click();`);
+    await shot("02-topbar-and-prefs.jpg", [
+      { sel: ".topbar-status-strip", text: "控制环路 · 运行态 · 周期 · 时钟", pos: "bottom" },
+      { sel: "#topbarAiAssistantBtn", text: "AI 助手工作台 (Ctrl+K)", pos: "bottom" },
+      { sel: "#topbarManualLink", text: "在线图文说明书入口", pos: "bottom" },
+      { sel: "#topbarEmergencyStopBtn", text: "一键紧急停控 (E-Stop)", pos: "bottom" },
+      { sel: "#prefsPopover", text: "三语切换 · 16 套风格 · 说明书 HTML/PDF 下载", pos: "left" },
+    ], 450);
+    await cdp.evalJs(`closeAllPopMenus();`);
+
+    await cdp.evalJs(`await switchPage('overview'); setSidebarMode('embed', true); setSidebarRail(false, true);`);
+    await shot("03-sidebar-expanded.jpg", [
+      { sel: "#appSidebar", text: "多级目录字号梯度（一级14px加粗 / 二级12px缩进引导线）", pos: "right" },
+      { sel: "#sidebarModeGroup", text: "悬浮 / 内嵌双模式切换", pos: "right" },
+      { sel: "#sidebarRailToggle", text: "一键收起为 56px 紧凑图标轨", pos: "right" },
+    ], 600);
+
+    await cdp.evalJs(`
+      setSidebarRail(true, true);
+      await new Promise(r => setTimeout(r, 300));
+      const grp = document.querySelector('.nav-acc-group[data-acc-group="dispatch"]');
+      openSidebarFlyout(grp, grp.querySelector('.nav-acc-head'));
+    `);
+    await shot("04-sidebar-rail-flyout.jpg", [
+      { sel: "#appSidebar", text: "56px 紧凑图标轨（居中防抖）", pos: "right" },
+      { sel: "#sidebarFlyout", text: "防裁切浮出子菜单（一级13px / 二级12px分层）", pos: "right" },
+    ], 350);
+    await cdp.evalJs(`if (typeof hideSidebarFlyout === 'function') hideSidebarFlyout(true); const fl = document.getElementById('sidebarFlyout'); if (fl) fl.hidden = true; setSidebarRail(false, true); setSidebarMode('float', true); closeFloatingSidebar(true);`);
+
+    await cdp.evalJs(`document.querySelector('#langSegmented button[data-lang="en-US"]')?.click();`);
+    await shot("05b-i18n-english.jpg", [
+      { sel: ".topbar-status-strip", text: "一键实时切换英文 (en-US) 全局状态与菜单", pos: "bottom" },
+      { sel: ".overview-kpi-bar", text: "全站指标、潮流图与底栏同步多语言翻译", pos: "bottom" },
+    ], 550);
+    await cdp.evalJs(`document.querySelector('#langSegmented button[data-lang="zh-CN"]')?.click();`);
+
+    // 拍摄 MCP 与 AI 助手工作台 10 张图
+    await captureAiAndMcpShots(cdp, shot);
+  } finally {
+    await cdp.close();
+    await fetch(`${BASE_URL}/api/ai/history/clear`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: "__manual_cap_ai__" }),
     }).catch(() => {});
   }
 }
@@ -790,7 +1099,7 @@ async function renderManualPdf() {
       headerTemplate: `
         <div style="width:100%;font-size:8pt;color:#64748b;padding:0 15mm;display:flex;justify-content:space-between;border-bottom:0.5pt solid #e2e8f0;padding-bottom:3px;font-family:'Microsoft YaHei',sans-serif;">
           <span>中国南极秦岭站交直流混合氢能微电网 AGC 控制系统 · 软件使用说明书</span>
-          <span>A4 标准版 v2.4</span>
+          <span>A4 标准版 v2.5</span>
         </div>`,
       footerTemplate: `
         <div style="width:100%;font-size:8pt;color:#64748b;padding:0 15mm;display:flex;justify-content:space-between;border-top:0.5pt solid #e2e8f0;padding-top:3px;font-family:'Microsoft YaHei',sans-serif;">
@@ -811,7 +1120,9 @@ async function renderManualPdf() {
 }
 
 const args = new Set(process.argv.slice(2));
-if (args.has("--capture") || args.size === 0) {
+if (args.has("--capture-refresh")) {
+  await captureRefreshScreenshots();
+} else if (args.has("--capture") || args.size === 0) {
   await captureAllScreenshots();
 }
 if (args.has("--pdf")) {
