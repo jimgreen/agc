@@ -200,12 +200,15 @@ Web HMI 已拆分为独立 HTML 页面，根路径 `/` 只负责跳转到 `/over
 | `agc_cmd_*` | YT/YK 指令台账、轨迹追踪与人工遥控/遥调下发 | `agc_cmd_list_commands`、`agc_cmd_execute_manual` | 人工下发为 `[高危·写库/控机·需confirm=true]` |
 | `agc_sys_*` | 控制/运行告警日志检索、系统运行参数、历史留存清理与日志清空 | `agc_sys_query_logs`、`agc_sys_runtime_settings`、`agc_sys_maintain_history` | 清理历史与清空日志为 `[高危·写库/控机·需confirm=true]` |
 
-## AI 助手弹窗（DeepSeek + Agent Harness）
+## AI 助手弹窗（DeepSeek + Agent Harness · 50+ 并发隔离）
 
-Web HMI 顶栏已内置非阻塞可拖拽的 **AI 助手弹窗**（快捷键 `Ctrl+K` 呼出），由纯标准库引擎 [agc_ai_harness.py](agc_ai_harness.py) 与前端 [08-ai-assistant.js](web/hmi/js/08-ai-assistant.js) 驱动：
+Web HMI 顶栏已内置实用化、非阻塞的 **AI 助手工作台弹窗**（快捷键 `Ctrl+K` 呼出），由纯标准库引擎 [agc_ai_harness.py](agc_ai_harness.py) 与前端 [08-ai-assistant.js](web/hmi/js/08-ai-assistant.js) 驱动：
 
-- **模型接入**：支持环境变量 `DEEPSEEK_API_KEY`（可选 `DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL`）或在弹窗右上角「模型配置」中保存 `deepseek-chat` / `deepseek-reasoner` / 自定义 OpenAI 兼容网关并一键测试连通性；未配置 Key 时自动回退本地规则编排模式，仍可调用真实 MCP 工具完成巡检、四方案比选、弃电诊断与暴风雪推演。
-- **Agent Harness 闭环**：自动注入当前页与实时态势上下文，支持最多 8 步多轮 MCP 工具调用（SSE 实时展示思考过程与每步工具入参/耗时/摘要）；对 6 类高危控机/写库操作强制剥离模型 `confirm` 参数并弹出 **Human-in-the-Loop 高危审批卡**，经值班员二次确认后方可执行并自动刷新 HMI 主画面。
-- **接口端点**：`GET/POST /api/ai/config`、`POST /api/ai/test`、`GET /api/ai/presets`、`POST /api/ai/chat`（SSE）、`POST /api/ai/approve`（SSE）、`POST /api/ai/sessions/reset`。
-- **单测验证**：`.\.venv\Scripts\python.exe -X utf8 -m unittest tests/test_agc_ai_harness.py -v`（全量 75 项测试在 Python 3.11.9 下全部通过）。
+- **窗口自由调节与主题实时同步**：支持 8 方向边缘/四角自由缩放、顶栏拖拽移动、双击复位、一键最大化与尺寸记忆（`localStorage`）；样式 100% 跟随主画面 16 套深浅主题，结果页内嵌 HTML 报告 iframe 通过 `postMessage` 实时同步主题配色。
+- **历史指令管理与独立结果页**：内置左侧历史指令栏（展开/收起、右缘调宽、关键词高亮、时间与状态筛选、悬停删除、右键填入重发/批量删除/清空，运行中任务自动受保护）与底部 `↑/↓` 历史翻阅；单行分页切换 **`日志` / `结果` / `分屏`**（`Alt+1/2/S`），独立结果页支持上一份/下一份（`Alt+←/→`）、原文/HTML 切换、复制、导出与打印/另存 PDF。
+- **指令排队、运行中热插入（Steer）与优雅中止**：任务执行中发出的新指令自动进入底部可折叠「等候序列」托盘，支持拖拽及上下移调序、撤回编辑、单条删除、点击「↳ 插入当前」实时热注入运行中任务（DeepSeek 下一轮直接吸收调整决策），以及优雅中止当前任务并自动出队续跑。
+- **模型接入与 Agent Harness 闭环**：支持环境变量 `DEEPSEEK_API_KEY`（可选 `DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL`）或弹窗内配置 `deepseek-chat` / `deepseek-reasoner` / 自定义 OpenAI 兼容网关并一键测试连通性；未配置 Key 时自动回退本地规则编排模式。自动注入当前页与实时态势上下文，支持最多 8 步多轮 MCP 工具调用；对 6 类高危控机/写库操作强制剥离模型 `confirm` 参数并弹出 **Human-in-the-Loop 高危审批卡**，经值班员二次确认后方可执行并自动刷新 HMI 主画面。
+- **50+ 人独立并发零冲突后端**：按 `session_id` 全链路隔离会话上下文、独立会话锁、活跃任务、热插入、中止与高危审批归属校验；历史持久化采用独立 **SQLite WAL 并发库**（`agc_ai_history.db`，与 `agc.db` 隔离，启用 `WAL`、`busy_timeout=10000` 与 `(session_id, created_at DESC)` 复合索引），HTTP 监听队列扩容至 `256`，实测 55 名用户同时并发交互与历史读写零冲突、零串台。
+- **接口端点**：`GET/POST /api/ai/config`、`POST /api/ai/test`、`GET /api/ai/presets`、`POST /api/ai/chat`（SSE）、`POST /api/ai/approve`（SSE）、`POST /api/ai/steer`、`POST /api/ai/cancel`、`GET /api/ai/history`、`POST /api/ai/history/delete`、`POST /api/ai/history/clear`、`POST /api/ai/sessions/reset`。
+- **单测验证**：`.\.venv\Scripts\python.exe -X utf8 -m unittest tests/test_agc_ai_harness.py -v`（6 组 AI 专项单测含 55 人并发压测；全量 77 项测试在 Python 3.11.9 下全部通过）。
 

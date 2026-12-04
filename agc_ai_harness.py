@@ -16,6 +16,7 @@ import copy
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -247,6 +248,7 @@ class PendingApproval:
 
     approval_id: str
     session_id: str
+    task_id: str
     tool_call_id: str
     tool_name: str
     tool_title: str
@@ -257,6 +259,62 @@ class PendingApproval:
     page: str
     created_at: float = field(default_factory=time.time)
     resolved: bool = False
+
+
+@dataclass
+class ActiveTask:
+    """运行中 AI 任务的实时控制句柄（支持运行中热插入 Steer 与优雅中止）。"""
+
+    task_id: str
+    session_id: str
+    prompt: str
+    mode: str
+    model: str
+    page: str
+    lang: str
+    created_at: int = field(default_factory=lambda: int(time.time() * 1000))
+    started_perf: float = field(default_factory=time.perf_counter)
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    steer_queue: List[str] = field(default_factory=list)
+    steers: List[Dict[str, Any]] = field(default_factory=list)
+    logs: List[Dict[str, Any]] = field(default_factory=list)
+    tools: List[Dict[str, Any]] = field(default_factory=list)
+    reply_parts: List[str] = field(default_factory=list)
+    reasoning_parts: List[str] = field(default_factory=list)
+    status: str = "working"
+    percent: int = 5
+    error_message: str = ""
+
+    def add_log(self, text: str, percent: int) -> Dict[str, Any]:
+        self.percent = max(self.percent, min(100, int(percent)))
+        entry = {
+            "time": time.strftime("%H:%M:%S"),
+            "percent": self.percent,
+            "text": str(text),
+        }
+        self.logs.append(entry)
+        return entry
+
+    def to_record(self) -> Dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "session_id": self.session_id,
+            "prompt": self.prompt,
+            "steers": [dict(s) for s in self.steers],
+            "status": self.status,
+            "percent": self.percent,
+            "mode": self.mode,
+            "model": self.model,
+            "page": self.page,
+            "lang": self.lang,
+            "logs": [dict(x) for x in self.logs],
+            "tools": [dict(x) for x in self.tools],
+            "reply": "".join(self.reply_parts),
+            "reasoning": "".join(self.reasoning_parts),
+            "error": self.error_message,
+            "created_at": self.created_at,
+            "elapsed_ms": round((time.perf_counter() - self.started_perf) * 1000.0, 1),
+        }
 
 
 class DeepSeekClient:
@@ -477,12 +535,20 @@ class AGCAgentHarness:
     ) -> None:
         self.mcp_server = mcp_server
         self.config_path = Path(config_path) if config_path is not None else None
+        self.history_db_path = (self.config_path.parent / "agc_ai_history.db") if self.config_path else None
         self.llm_client = llm_client or DeepSeekClient()
         self._lock = threading.RLock()
+        self._db_lock = threading.RLock()
         self._config = self._load_config()
         self._sessions: Dict[str, List[Dict[str, Any]]] = {}
         self._session_ts: Dict[str, float] = {}
+        self._session_locks: Dict[str, threading.RLock] = {}
         self._approvals: Dict[str, PendingApproval] = {}
+        self._active_tasks: Dict[str, ActiveTask] = {}
+        self._last_gc_ts: float = 0.0
+        self._ctx_cache: Tuple[float, str] = (0.0, "")
+        self._mem_history: Dict[str, Dict[str, Any]] = {}
+        self._history_conn: Optional[sqlite3.Connection] = self._init_history_db()
 
     # ---- 配置持久化与脱敏 ----
 
@@ -585,6 +651,356 @@ class AGCAgentHarness:
             for it in PRESET_TASKS
         ]
 
+    # ---- 独立 SQLite WAL 历史存储（支持 50+ 并发用户独立零冲突读写） ----
+
+    def _get_session_lock(self, session_id: str) -> threading.RLock:
+        with self._lock:
+            lk = self._session_locks.get(session_id)
+            if lk is None:
+                lk = threading.RLock()
+                self._session_locks[session_id] = lk
+            return lk
+
+    def _init_history_db(self) -> Optional[sqlite3.Connection]:
+        if not self.history_db_path:
+            return None
+        try:
+            self.history_db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(self.history_db_path), timeout=15.0, check_same_thread=False)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA busy_timeout=10000")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ai_task_history (
+                    task_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    prompt TEXT NOT NULL,
+                    record_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ai_hist_sess_time ON ai_task_history(session_id, created_at DESC)"
+            )
+            # 重启恢复：将上次进程异常中断遗留的 working 标记为 cancelled
+            conn.execute("UPDATE ai_task_history SET status='cancelled' WHERE status='working'")
+            conn.commit()
+            return conn
+        except Exception:
+            return None
+
+    def close(self) -> None:
+        with self._db_lock:
+            if self._history_conn is not None:
+                try:
+                    self._history_conn.close()
+                except Exception:
+                    pass
+                self._history_conn = None
+
+    def _upsert_history_record(self, rec: Dict[str, Any], *, persist: bool = True) -> None:
+        tid = str(rec.get("task_id") or "")
+        sid = str(rec.get("session_id") or "")
+        if not tid:
+            return
+        if not persist and self._history_conn is not None:
+            return
+        if self._history_conn is None:
+            with self._db_lock:
+                self._mem_history[tid] = dict(rec)
+                if len(self._mem_history) > 5000:
+                    oldest = sorted(self._mem_history.values(), key=lambda x: int(x.get("created_at") or 0))[:1000]
+                    for item in oldest:
+                        self._mem_history.pop(str(item.get("task_id") or ""), None)
+            return
+        raw_json = json.dumps(rec, ensure_ascii=False, default=str)
+        with self._db_lock:
+            if self._history_conn is None:
+                return
+            self._history_conn.execute(
+                """
+                INSERT INTO ai_task_history(task_id, session_id, status, created_at, prompt, record_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(task_id) DO UPDATE SET
+                    status=excluded.status,
+                    prompt=excluded.prompt,
+                    record_json=excluded.record_json
+                """,
+                (
+                    tid,
+                    sid,
+                    str(rec.get("status") or "done"),
+                    int(rec.get("created_at") or int(time.time() * 1000)),
+                    str(rec.get("prompt") or ""),
+                    raw_json,
+                ),
+            )
+            self._history_conn.commit()
+
+    def _get_single_history_record(self, task_id: str) -> Optional[Dict[str, Any]]:
+        tid = str(task_id or "").strip()
+        if not tid:
+            return None
+        if self._history_conn is None:
+            with self._db_lock:
+                item = self._mem_history.get(tid)
+                return dict(item) if item else None
+        with self._db_lock:
+            if self._history_conn is None:
+                return None
+            row = self._history_conn.execute(
+                "SELECT record_json FROM ai_task_history WHERE task_id = ?",
+                (tid,),
+            ).fetchone()
+            if not row:
+                return None
+            try:
+                return json.loads(row[0])
+            except Exception:
+                return None
+
+    def list_history(
+        self,
+        *,
+        session_id: str = "",
+        keyword: str = "",
+        status: str = "all",
+        limit: int = 120,
+    ) -> List[Dict[str, Any]]:
+        sid = str(session_id or "").strip()
+        kw = str(keyword or "").strip().lower()
+        st = str(status or "all").strip().lower()
+        lim = max(1, min(300, int(limit or 120)))
+
+        with self._lock:
+            active_map = {
+                tid: t.to_record()
+                for tid, t in self._active_tasks.items()
+                if not sid or t.session_id == sid
+            }
+
+        db_records: List[Dict[str, Any]] = []
+        if self._history_conn is None:
+            with self._db_lock:
+                db_records = sorted(
+                    (
+                        dict(r)
+                        for r in self._mem_history.values()
+                        if not sid or str(r.get("session_id") or "") == sid
+                    ),
+                    key=lambda x: int(x.get("created_at") or 0),
+                    reverse=True,
+                )
+        else:
+            sql = "SELECT record_json FROM ai_task_history"
+            conds: List[str] = []
+            params: List[Any] = []
+            if sid:
+                conds.append("session_id = ?")
+                params.append(sid)
+            if st != "all":
+                conds.append("status = ?")
+                params.append(st)
+            if conds:
+                sql += " WHERE " + " AND ".join(conds)
+            sql += " ORDER BY created_at DESC LIMIT ?"
+            params.append(max(lim * 2, 200) if kw else lim)
+            with self._db_lock:
+                rows = self._history_conn.execute(sql, params).fetchall() if self._history_conn else []
+            for (raw_json,) in rows:
+                try:
+                    rec = json.loads(raw_json)
+                    if isinstance(rec, dict):
+                        db_records.append(rec)
+                except Exception:
+                    continue
+
+        merged: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+        for tid, item in sorted(active_map.items(), key=lambda kv: int(kv[1].get("created_at") or 0), reverse=True):
+            seen.add(tid)
+            merged.append(item)
+        for rec in db_records:
+            tid = str(rec.get("task_id") or "")
+            if tid in seen:
+                continue
+            seen.add(tid)
+            merged.append(rec)
+
+        out: List[Dict[str, Any]] = []
+        for it in merged:
+            if sid and str(it.get("session_id") or "") != sid:
+                continue
+            if st != "all" and str(it.get("status") or "").lower() != st:
+                continue
+            if kw:
+                steers_txt = " ".join(str(s.get("text") or "") for s in (it.get("steers") or []))
+                hay = f"{it.get('prompt', '')} {steers_txt} {it.get('reply', '')}".lower()
+                if kw not in hay:
+                    continue
+            out.append(it)
+            if len(out) >= lim:
+                break
+        return out
+
+    def delete_history(self, task_ids: Sequence[str], *, session_id: str = "") -> Dict[str, Any]:
+        sid = str(session_id or "").strip()
+        targets = {str(x).strip() for x in (task_ids or []) if str(x).strip()}
+        if not targets:
+            return {"ok": True, "deleted": 0, "skipped_working": []}
+        with self._lock:
+            running_ids = {tid for tid, t in self._active_tasks.items() if t.status == "working"}
+        skipped = sorted(targets & running_ids)
+        removable = sorted(targets - running_ids)
+        if not removable:
+            return {"ok": True, "deleted": 0, "skipped_working": skipped}
+
+        if self._history_conn is None:
+            deleted = 0
+            with self._db_lock:
+                for tid in removable:
+                    rec = self._mem_history.get(tid)
+                    if rec and (not sid or str(rec.get("session_id") or "") == sid):
+                        self._mem_history.pop(tid, None)
+                        deleted += 1
+            return {"ok": True, "deleted": deleted, "skipped_working": skipped}
+
+        placeholders = ",".join("?" for _ in removable)
+        with self._db_lock:
+            if self._history_conn is None:
+                return {"ok": True, "deleted": 0, "skipped_working": skipped}
+            if sid:
+                cur = self._history_conn.execute(
+                    f"DELETE FROM ai_task_history WHERE session_id = ? AND task_id IN ({placeholders})",
+                    [sid, *removable],
+                )
+            else:
+                cur = self._history_conn.execute(
+                    f"DELETE FROM ai_task_history WHERE task_id IN ({placeholders})",
+                    removable,
+                )
+            self._history_conn.commit()
+            deleted = int(cur.rowcount or 0)
+        return {"ok": True, "deleted": deleted, "skipped_working": skipped}
+
+    def clear_history(self, *, session_id: str = "") -> Dict[str, Any]:
+        sid = str(session_id or "").strip()
+        with self._lock:
+            running_ids = sorted(
+                tid for tid, t in self._active_tasks.items() if t.status == "working" and (not sid or t.session_id == sid)
+            )
+        if self._history_conn is None:
+            deleted = 0
+            keep_set = set(running_ids)
+            with self._db_lock:
+                for tid in list(self._mem_history.keys()):
+                    rec = self._mem_history[tid]
+                    if tid in keep_set:
+                        continue
+                    if sid and str(rec.get("session_id") or "") != sid:
+                        continue
+                    self._mem_history.pop(tid, None)
+                    deleted += 1
+            return {"ok": True, "deleted": deleted, "kept_working": len(running_ids)}
+
+        with self._db_lock:
+            if self._history_conn is None:
+                return {"ok": True, "deleted": 0, "kept_working": len(running_ids)}
+            if sid and running_ids:
+                ph = ",".join("?" for _ in running_ids)
+                cur = self._history_conn.execute(
+                    f"DELETE FROM ai_task_history WHERE session_id = ? AND task_id NOT IN ({ph})",
+                    [sid, *running_ids],
+                )
+            elif sid:
+                cur = self._history_conn.execute("DELETE FROM ai_task_history WHERE session_id = ?", (sid,))
+            elif running_ids:
+                ph = ",".join("?" for _ in running_ids)
+                cur = self._history_conn.execute(f"DELETE FROM ai_task_history WHERE task_id NOT IN ({ph})", running_ids)
+            else:
+                cur = self._history_conn.execute("DELETE FROM ai_task_history")
+            self._history_conn.commit()
+            deleted = int(cur.rowcount or 0)
+        return {"ok": True, "deleted": deleted, "kept_working": len(running_ids)}
+
+    def steer_task(self, *, session_id: str = "", task_id: str = "", text: str = "") -> Dict[str, Any]:
+        """向当前用户正在执行的任务热插入补充/修正指令（Steer），严格隔离其他用户。"""
+        clean = str(text or "").strip()
+        if not clean:
+            raise ValueError("插入指令内容不能为空")
+        sid = str(session_id or "").strip()
+        tid = str(task_id or "").strip()
+        with self._lock:
+            target: Optional[ActiveTask] = None
+            if tid and tid in self._active_tasks:
+                cand = self._active_tasks[tid]
+                if cand.status == "working" and (not sid or cand.session_id == sid):
+                    target = cand
+            elif not tid:
+                working = [
+                    t
+                    for t in self._active_tasks.values()
+                    if t.status == "working" and (not sid or t.session_id == sid)
+                ]
+                if working:
+                    target = working[-1]
+            if target is None:
+                return {"ok": True, "injected": False, "reason": "no_active_task"}
+            target.steer_queue.append(clean)
+            steer_entry = {"text": clean, "status": "injected", "ts": int(time.time() * 1000)}
+            target.steers.append(steer_entry)
+            self._upsert_history_record(target.to_record(), persist=False)
+            return {"ok": True, "injected": True, "task_id": target.task_id, "steer": steer_entry}
+
+    def cancel_task(self, *, session_id: str = "", task_id: str = "") -> Dict[str, Any]:
+        """中止当前用户指定或运行中的任务，绝不影响其他并发用户。"""
+        sid = str(session_id or "").strip()
+        tid = str(task_id or "").strip()
+        cancelled: List[str] = []
+        with self._lock:
+            if tid and tid in self._active_tasks:
+                t = self._active_tasks[tid]
+                if t.status == "working" and (not sid or t.session_id == sid):
+                    t.cancel_event.set()
+                    cancelled.append(t.task_id)
+            else:
+                for t in self._active_tasks.values():
+                    if t.status == "working" and (not sid or t.session_id == sid):
+                        t.cancel_event.set()
+                        cancelled.append(t.task_id)
+        return {"ok": True, "cancelled_task_ids": cancelled}
+
+    def _consume_pending_steers(self, task: ActiveTask, history: List[Dict[str, Any]]) -> List[str]:
+        with self._lock:
+            if not task.steer_queue:
+                return []
+            steers = list(task.steer_queue)
+            task.steer_queue.clear()
+        for s in steers:
+            history.append({"role": "user", "content": f"[运行中插入补充/修正指令]\n{s}"})
+        return steers
+
+    def _finalize_task(self, task: ActiveTask, status: str, *, error: str = "") -> Dict[str, Any]:
+        task.status = status
+        if error:
+            task.error_message = error
+        if status == "done":
+            task.percent = 100
+            for st in task.steers:
+                st["status"] = "done"
+        elif status == "cancelled":
+            for st in task.steers:
+                if st.get("status") != "done":
+                    st["status"] = "cancelled"
+        rec = task.to_record()
+        with self._lock:
+            self._active_tasks.pop(task.task_id, None)
+        self._upsert_history_record(rec, persist=True)
+        return rec
+
     # ---- 会话管理 ----
 
     def reset_session(self, session_id: str) -> bool:
@@ -603,15 +1019,18 @@ class AGCAgentHarness:
     def _get_or_create_history(self, session_id: str) -> List[Dict[str, Any]]:
         now = time.time()
         with self._lock:
-            # 清理 2 小时不活跃会话及过期审批单
-            for old_sid in [k for k, ts in self._session_ts.items() if now - ts > 7200.0]:
-                self._sessions.pop(old_sid, None)
-                self._session_ts.pop(old_sid, None)
-            for old_aid in [k for k, ap in self._approvals.items() if now - ap.created_at > 900.0]:
-                self._approvals.pop(old_aid, None)
+            # 节流清理（每 60 秒最多执行一次，避免 50+ 并发每次全表扫描）
+            if now - self._last_gc_ts > 60.0:
+                self._last_gc_ts = now
+                for old_sid in [k for k, ts in self._session_ts.items() if now - ts > 7200.0]:
+                    if not any(t.session_id == old_sid for t in self._active_tasks.values()):
+                        self._sessions.pop(old_sid, None)
+                        self._session_ts.pop(old_sid, None)
+                        self._session_locks.pop(old_sid, None)
+                for old_aid in [k for k, ap in self._approvals.items() if now - ap.created_at > 900.0]:
+                    self._approvals.pop(old_aid, None)
             self._session_ts[session_id] = now
             hist = self._sessions.setdefault(session_id, [])
-            # 保持最近 24 条消息防止上下文无限膨胀
             if len(hist) > 24:
                 hist[:] = hist[-24:]
                 while hist and hist[0].get("role") == "tool":
@@ -696,40 +1115,46 @@ class AGCAgentHarness:
             "ru-RU": "Отвечайте кратко и профессионально на русском языке, используя компактные таблицы Markdown для показателей и оборудования.",
         }.get(lang, "请使用简洁专业的简体中文回复。")
 
-        ctx_lines: List[str] = []
-        try:
-            snap, is_err = self._call_mcp_tool("agc_monitor_get_snapshot", {})
-            if not is_err and isinstance(snap, dict):
-                st = snap.get("agc_status") or {}
-                ev = snap.get("evaluation") or {}
-                latest = snap.get("latest_strategy_summary") or {}
-                metrics = latest.get("metrics") or {}
-                ac = snap.get("antarctic_coupling") or {}
-                ctx_lines.append(
-                    f"- 当前页面: `{page or 'wallboard'}` | 环路模式: `{st.get('loop_mode', 'open')}` | "
-                    f"自动循环: `{st.get('auto_enabled', False)}` | 最新周期: `#{latest.get('cycle', 0)}`"
-                )
-                if ev:
+        now_mono = time.monotonic()
+        cached_ts, cached_block = self._ctx_cache
+        if cached_block and (now_mono - cached_ts) < 1.0:
+            live_block = f"- 当前页面: `{page or 'wallboard'}`\n{cached_block}"
+        else:
+            ctx_lines: List[str] = []
+            try:
+                snap, is_err = self._call_mcp_tool("agc_monitor_get_snapshot", {})
+                if not is_err and isinstance(snap, dict):
+                    st = snap.get("agc_status") or {}
+                    ev = snap.get("evaluation") or {}
+                    latest = snap.get("latest_strategy_summary") or {}
+                    metrics = latest.get("metrics") or {}
+                    ac = snap.get("antarctic_coupling") or {}
                     ctx_lines.append(
-                        f"- 最新五维评价: 等级 `{ev.get('grade', '--')}` ({ev.get('score', '--')} 分) | "
-                        f"弃电归因: {ev.get('curtailment_reason') or '无'}"
+                        f"- 环路模式: `{st.get('loop_mode', 'open')}` | "
+                        f"自动循环: `{st.get('auto_enabled', False)}` | 最新周期: `#{latest.get('cycle', 0)}`"
                     )
-                if metrics:
-                    ctx_lines.append(
-                        f"- 全站功率: 负荷 {metrics.get('total_load_kw', '--')} kW | "
-                        f"新能源目标 {metrics.get('renewable_target_kw', '--')} kW | "
-                        f"柴发目标 {metrics.get('diesel_target_kw', '--')} kW | "
-                        f"储能目标 {metrics.get('storage_target_kw', '--')} kW"
-                    )
-                if ac:
-                    ctx_lines.append(
-                        f"- 南极气象耦合: 仿真覆写=`{ac.get('override_active', False)}` ({ac.get('preset', 'scada_live')}) | "
-                        f"风速 {ac.get('wind_speed', '--')} m/s | 风电可发 {ac.get('wind_cap_pct', '--')}% | 低温电池系数 {ac.get('bess_cold_pct', '--')}%"
-                    )
-        except Exception:
-            pass
-
-        live_block = "\n".join(ctx_lines) if ctx_lines else "- 实时快照暂不可用，请先调用 agc_monitor_get_snapshot 获取。"
+                    if ev:
+                        ctx_lines.append(
+                            f"- 最新五维评价: 等级 `{ev.get('grade', '--')}` ({ev.get('score', '--')} 分) | "
+                            f"弃电归因: {ev.get('curtailment_reason') or '无'}"
+                        )
+                    if metrics:
+                        ctx_lines.append(
+                            f"- 全站功率: 负荷 {metrics.get('total_load_kw', '--')} kW | "
+                            f"新能源目标 {metrics.get('renewable_target_kw', '--')} kW | "
+                            f"柴发目标 {metrics.get('diesel_target_kw', '--')} kW | "
+                            f"储能目标 {metrics.get('storage_target_kw', '--')} kW"
+                        )
+                    if ac:
+                        ctx_lines.append(
+                            f"- 南极气象耦合: 仿真覆写=`{ac.get('override_active', False)}` ({ac.get('preset', 'scada_live')}) | "
+                            f"风速 {ac.get('wind_speed', '--')} m/s | 风电可发 {ac.get('wind_cap_pct', '--')}% | 低温电池系数 {ac.get('bess_cold_pct', '--')}%"
+                        )
+            except Exception:
+                pass
+            shared_block = "\n".join(ctx_lines) if ctx_lines else "- 实时快照暂不可用，请先调用 agc_monitor_get_snapshot 获取。"
+            self._ctx_cache = (now_mono, shared_block)
+            live_block = f"- 当前页面: `{page or 'wallboard'}`\n{shared_block}"
         return (
             "你是「中国南极秦岭站交直流混合氢能微电网 AGC 控制系统」内置的实用化工程调度 AI 助手，"
             "运行在具备实时 MCP 工具调用与安全审批护栏的 Agent Harness 之上。\n"
@@ -744,7 +1169,7 @@ class AGCAgentHarness:
             f"【当前现场实时上下文】\n{live_block}"
         )
 
-    # ---- 主对话流式执行（DeepSeek + Harness Loop） ----
+    # ---- 主对话流式执行（DeepSeek + Harness Loop，多用户独立并发零阻塞） ----
 
     def stream_chat(
         self,
@@ -754,155 +1179,239 @@ class AGCAgentHarness:
         page: str = "wallboard",
         lang: str = "zh-CN",
     ) -> Iterator[Dict[str, Any]]:
-        """处理一轮用户对话，以事件流形式产出进度、工具调用轨迹、高危审批卡与回答文本。"""
+        """处理一轮用户对话，按 session_id 独立加锁执行，支持 10+ 用户同时并发交互零冲突。"""
         sid = str(session_id or "").strip() or uuid.uuid4().hex
         user_text = str(message or "").strip()
         if not user_text:
             yield {"type": "error", "message": "消息内容不能为空"}
             return
 
-        history = self._get_or_create_history(sid)
-        history.append({"role": "user", "content": user_text})
-
         with self._lock:
             cfg = copy.deepcopy(self._config)
         api_key, _source = cfg.effective_api_key()
+        mode = "deepseek" if api_key else "offline_harness"
+        model_name = cfg.model if api_key else "local-harness"
+
+        task = ActiveTask(
+            task_id=f"t_{uuid.uuid4().hex[:12]}",
+            session_id=sid,
+            prompt=user_text,
+            mode=mode,
+            model=model_name,
+            page=page or "wallboard",
+            lang=lang or "zh-CN",
+        )
+        task.add_log("任务已提交至服务端 Harness", 8)
+        with self._lock:
+            self._active_tasks[task.task_id] = task
+        self._upsert_history_record(task.to_record(), persist=False)
 
         yield {
             "type": "meta",
+            "task_id": task.task_id,
             "session_id": sid,
-            "mode": "deepseek" if api_key else "offline_harness",
-            "model": cfg.model if api_key else "local-harness",
+            "mode": mode,
+            "model": model_name,
+            "created_at": task.created_at,
         }
 
-        if not api_key:
-            yield from self._run_offline_harness(sid=sid, user_text=user_text, page=page, lang=lang, history=history)
-            return
-
-        yield from self._run_deepseek_loop(sid=sid, cfg=cfg, api_key=api_key, page=page, lang=lang, history=history)
+        # 每用户独立会话锁：只串行化同一用户内的上下文写入，绝不阻塞其他并发用户
+        sess_lock = self._get_session_lock(sid)
+        with sess_lock:
+            history = self._get_or_create_history(sid)
+            history.append({"role": "user", "content": user_text})
+            try:
+                if not api_key:
+                    yield from self._run_offline_harness(task=task, history=history)
+                else:
+                    yield from self._run_deepseek_loop(task=task, cfg=cfg, api_key=api_key, history=history)
+            except GeneratorExit:
+                if task.status == "working":
+                    self._finalize_task(task, "cancelled")
+                raise
+            except Exception as exc:
+                if task.status == "working":
+                    rec = self._finalize_task(task, "error", error=str(exc))
+                    yield {"type": "error", "message": str(exc), "task_id": task.task_id, "task_record": rec}
+                else:
+                    yield {"type": "error", "message": str(exc), "task_id": task.task_id}
 
     def stream_approve(
         self,
         *,
         approval_id: str,
         approved: bool,
+        session_id: str = "",
     ) -> Iterator[Dict[str, Any]]:
-        """处理前端高危审批卡片的确认/拒绝，执行或中止工具调用，并续跑 DeepSeek 总结。"""
+        """处理前端高危审批卡片的确认/拒绝，校验用户归属后执行或中止并续跑总结。"""
+        req_sid = str(session_id or "").strip()
         with self._lock:
             ap = self._approvals.get(str(approval_id or "").strip())
             if ap is None:
                 yield {"type": "error", "message": "审批单不存在或已过期"}
+                return
+            if req_sid and ap.session_id != req_sid:
+                yield {"type": "error", "message": "审批单不属于当前会话，拒绝越权操作"}
                 return
             if ap.resolved:
                 yield {"type": "error", "message": "该审批单已处理，请勿重复提交"}
                 return
             ap.resolved = True
             cfg = copy.deepcopy(self._config)
+            task = self._active_tasks.get(ap.task_id)
+            if task is None:
+                # 若此前已从活跃表移除，从历史库恢复为工作态继续完成
+                base_rec = self._get_single_history_record(ap.task_id)
+                task = ActiveTask(
+                    task_id=ap.task_id,
+                    session_id=ap.session_id,
+                    prompt=str((base_rec or {}).get("prompt") or ap.action_desc),
+                    mode="deepseek" if cfg.effective_api_key()[0] else "offline_harness",
+                    model=cfg.model,
+                    page=ap.page,
+                    lang=ap.lang,
+                    created_at=int((base_rec or {}).get("created_at") or int(time.time() * 1000)),
+                    logs=list((base_rec or {}).get("logs") or []),
+                    tools=list((base_rec or {}).get("tools") or []),
+                    steers=list((base_rec or {}).get("steers") or []),
+                    reply_parts=[str((base_rec or {}).get("reply") or "")],
+                    status="working",
+                    percent=70,
+                )
+                self._active_tasks[task.task_id] = task
 
-        history = self._get_or_create_history(ap.session_id)
-        api_key, _ = cfg.effective_api_key()
+        sess_lock = self._get_session_lock(ap.session_id)
+        with sess_lock:
+            history = self._get_or_create_history(ap.session_id)
+            api_key, _ = cfg.effective_api_key()
 
-        if approved:
-            yield {
-                "type": "status",
-                "text": f"已人工确认，正在执行 {ap.tool_title}...",
+            if approved:
+                step_msg = f"已人工确认，正在执行 {ap.tool_title}..."
+                task.add_log(step_msg, 78)
+                yield {"type": "status", "text": step_msg, "percent": task.percent, "task_id": task.task_id}
+                yield {
+                    "type": "tool_start",
+                    "task_id": task.task_id,
+                    "call_id": ap.tool_call_id,
+                    "name": ap.tool_name,
+                    "title": ap.tool_title,
+                    "arguments": {**ap.arguments, "confirm": True},
+                    "approved": True,
+                }
+                t0 = time.perf_counter()
+                payload, is_err = self._call_mcp_tool(ap.tool_name, ap.arguments, allow_confirm=True)
+                elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                brief = _build_tool_brief(ap.tool_name, payload, is_err)
+                task.tools.append(
+                    {
+                        "call_id": ap.tool_call_id,
+                        "name": ap.tool_name,
+                        "title": ap.tool_title,
+                        "ok": not is_err,
+                        "elapsed_ms": elapsed_ms,
+                        "brief": brief,
+                    }
+                )
+                task.add_log(f"{ap.tool_title}：{brief}", 86)
+                yield {
+                    "type": "tool_result",
+                    "task_id": task.task_id,
+                    "call_id": ap.tool_call_id,
+                    "name": ap.tool_name,
+                    "title": ap.tool_title,
+                    "ok": not is_err,
+                    "elapsed_ms": elapsed_ms,
+                    "brief": brief,
+                    "data": payload,
+                }
+                if not is_err and ap.tool_name in MUTATING_TOOLS:
+                    yield {"type": "ui_refresh", "tool": ap.tool_name}
+
+                history.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": ap.tool_call_id,
+                        "content": _compact_tool_payload(payload),
+                    }
+                )
+                if not api_key:
+                    summary = f"已按人工确认执行 `{ap.tool_name}`：**{brief}**。"
+                    task.reply_parts.append(summary)
+                    history.append({"role": "assistant", "content": summary})
+                    rec = self._finalize_task(task, "done")
+                    yield {"type": "delta", "text": summary}
+                    yield {"type": "done", "session_id": ap.session_id, "task_id": task.task_id, "status": rec["status"], "steps": 1, "task_record": rec}
+                    return
+                yield from self._run_deepseek_loop(task=task, cfg=cfg, api_key=api_key, history=history)
+                return
+
+            # 人工拒绝高危动作
+            reject_payload = {
+                "ok": False,
+                "rejected_by_operator": True,
+                "tool": ap.tool_name,
+                "message": "值班员已拒绝执行该高危操作，现场状态保持不变。",
             }
-            yield {
-                "type": "tool_start",
-                "call_id": ap.tool_call_id,
-                "name": ap.tool_name,
-                "title": ap.tool_title,
-                "arguments": {**ap.arguments, "confirm": True},
-                "approved": True,
-            }
-            t0 = time.perf_counter()
-            payload, is_err = self._call_mcp_tool(ap.tool_name, ap.arguments, allow_confirm=True)
-            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            brief = _build_tool_brief(ap.tool_name, payload, is_err)
+            task.add_log(f"已人工拒绝：{ap.action_desc}", 100)
             yield {
                 "type": "tool_result",
+                "task_id": task.task_id,
                 "call_id": ap.tool_call_id,
                 "name": ap.tool_name,
                 "title": ap.tool_title,
-                "ok": not is_err,
-                "elapsed_ms": elapsed_ms,
-                "brief": brief,
-                "data": payload,
+                "ok": False,
+                "elapsed_ms": 0.0,
+                "brief": "已人工取消",
+                "data": reject_payload,
             }
-            if not is_err and ap.tool_name in MUTATING_TOOLS:
-                yield {"type": "ui_refresh", "tool": ap.tool_name}
-
-            tool_content = _compact_tool_payload(payload)
             history.append(
                 {
                     "role": "tool",
                     "tool_call_id": ap.tool_call_id,
-                    "content": tool_content,
+                    "content": json.dumps(reject_payload, ensure_ascii=False),
                 }
             )
-            if not api_key:
-                summary = f"已按人工确认执行 `{ap.tool_name}`：**{brief}**。"
-                history.append({"role": "assistant", "content": summary})
-                yield {"type": "delta", "text": summary}
-                yield {"type": "done", "session_id": ap.session_id, "steps": 1}
-                return
-            yield from self._run_deepseek_loop(
-                sid=ap.session_id,
-                cfg=cfg,
-                api_key=api_key,
-                page=ap.page,
-                lang=ap.lang,
-                history=history,
-            )
-            return
-
-        # 人工拒绝高危动作
-        reject_payload = {
-            "ok": False,
-            "rejected_by_operator": True,
-            "tool": ap.tool_name,
-            "message": "值班员已拒绝执行该高危操作，现场状态保持不变。",
-        }
-        yield {
-            "type": "tool_result",
-            "call_id": ap.tool_call_id,
-            "name": ap.tool_name,
-            "title": ap.tool_title,
-            "ok": False,
-            "elapsed_ms": 0.0,
-            "brief": "已人工取消",
-            "data": reject_payload,
-        }
-        history.append(
-            {
-                "role": "tool",
-                "tool_call_id": ap.tool_call_id,
-                "content": json.dumps(reject_payload, ensure_ascii=False),
-            }
-        )
-        cancel_msg = f"已取消高危操作「{ap.action_desc}」，系统状态未发生变更。"
-        history.append({"role": "assistant", "content": cancel_msg})
-        yield {"type": "delta", "text": cancel_msg}
-        yield {"type": "done", "session_id": ap.session_id, "steps": 0}
+            cancel_msg = f"已取消高危操作「{ap.action_desc}」，系统状态未发生变更。"
+            task.reply_parts.append(cancel_msg)
+            history.append({"role": "assistant", "content": cancel_msg})
+            rec = self._finalize_task(task, "done")
+            yield {"type": "delta", "text": cancel_msg}
+            yield {"type": "done", "session_id": ap.session_id, "task_id": task.task_id, "status": rec["status"], "steps": 0, "task_record": rec}
 
     def _run_deepseek_loop(
         self,
         *,
-        sid: str,
+        task: ActiveTask,
         cfg: AIConfig,
         api_key: str,
-        page: str,
-        lang: str,
         history: List[Dict[str, Any]],
     ) -> Iterator[Dict[str, Any]]:
         tools = self._build_openai_tools()
-        system_prompt = self._build_system_prompt(page=page, lang=lang)
+        system_prompt = self._build_system_prompt(page=task.page, lang=task.lang)
         steps_used = 0
         mutated = False
+        max_iters = cfg.max_steps + 2  # 为运行中热插入预留额外追问步数
 
-        for step in range(1, cfg.max_steps + 1):
+        for step in range(1, max_iters + 1):
+            if task.cancel_event.is_set():
+                task.add_log("任务已按指令中止", task.percent)
+                rec = self._finalize_task(task, "cancelled")
+                yield {"type": "cancelled", "task_id": task.task_id, "message": "任务已中止"}
+                yield {"type": "done", "session_id": task.session_id, "task_id": task.task_id, "status": rec["status"], "steps": steps_used, "cancelled": True, "task_record": rec}
+                return
+
+            # 每步开始前消费运行中热插入的补充/修正指令
+            pending_steers = self._consume_pending_steers(task, history)
+            if pending_steers:
+                for s_txt in pending_steers:
+                    task.add_log(f"已吸收插入指令：{s_txt[:60]}", min(90, task.percent + 5))
+                    yield {"type": "steer_applied", "task_id": task.task_id, "text": s_txt}
+
             steps_used = step
-            yield {"type": "status", "text": f"DeepSeek 思考与决策中（第 {step} 步）..."}
+            pct = min(88, 12 + step * 12)
+            st_text = f"DeepSeek 思考与决策中（第 {step} 步）..."
+            task.add_log(st_text, pct)
+            yield {"type": "status", "text": st_text, "percent": task.percent, "task_id": task.task_id}
             req_messages = [{"role": "system", "content": system_prompt}, *history]
 
             turn_content = ""
@@ -918,22 +1427,47 @@ class AGCAgentHarness:
                     temperature=cfg.temperature,
                     timeout_seconds=cfg.timeout_seconds,
                 ):
+                    if task.cancel_event.is_set():
+                        task.add_log("任务已在流式输出中中止", task.percent)
+                        rec = self._finalize_task(task, "cancelled")
+                        yield {"type": "cancelled", "task_id": task.task_id, "message": "任务已中止"}
+                        yield {"type": "done", "session_id": task.session_id, "task_id": task.task_id, "status": rec["status"], "steps": steps_used, "cancelled": True, "task_record": rec}
+                        return
                     et = ev.get("type")
-                    if et in {"delta", "reasoning"}:
+                    if et == "delta":
+                        task.reply_parts.append(str(ev.get("text") or ""))
+                        yield ev
+                    elif et == "reasoning":
+                        task.reasoning_parts.append(str(ev.get("text") or ""))
                         yield ev
                     elif et == "turn_end":
                         turn_content = str(ev.get("content") or "")
                         turn_reasoning = str(ev.get("reasoning_content") or "")
                         turn_tool_calls = list(ev.get("tool_calls") or [])
+                        if turn_content and not "".join(task.reply_parts):
+                            task.reply_parts.append(turn_content)
             except Exception as exc:
-                yield {"type": "error", "message": str(exc)}
+                task.add_log(f"调用异常：{exc}", task.percent)
+                rec = self._finalize_task(task, "error", error=str(exc))
+                yield {"type": "error", "message": str(exc), "task_id": task.task_id, "task_record": rec}
                 return
 
             if not turn_tool_calls:
                 history.append({"role": "assistant", "content": turn_content})
+                # 若本轮刚结束时恰好有新的热插入指令到达，则再推进一轮消化该插入指令
+                more_steers = self._consume_pending_steers(task, history)
+                if more_steers and step < max_iters:
+                    for s_txt in more_steers:
+                        task.add_log(f"吸收追加插入指令：{s_txt[:60]}", min(92, task.percent + 4))
+                        yield {"type": "steer_applied", "task_id": task.task_id, "text": s_txt}
+                    task.reply_parts.append("\n\n---\n\n")
+                    yield {"type": "delta", "text": "\n\n---\n\n"}
+                    continue
                 if mutated:
                     yield {"type": "ui_refresh", "tool": "batch"}
-                yield {"type": "done", "session_id": sid, "steps": steps_used}
+                task.add_log("分析与决策完成", 100)
+                rec = self._finalize_task(task, "done")
+                yield {"type": "done", "session_id": task.session_id, "task_id": task.task_id, "status": rec["status"], "steps": steps_used, "task_record": rec}
                 return
 
             assistant_msg: Dict[str, Any] = {
@@ -945,8 +1479,14 @@ class AGCAgentHarness:
                 assistant_msg["reasoning_content"] = turn_reasoning
             history.append(assistant_msg)
 
-            # 顺序执行本轮模型请求的全部工具调用，若命中高危安全门控则暂停等待人工审批
             for tc in turn_tool_calls:
+                if task.cancel_event.is_set():
+                    task.add_log("任务已中止（跳过剩余工具调用）", task.percent)
+                    rec = self._finalize_task(task, "cancelled")
+                    yield {"type": "cancelled", "task_id": task.task_id, "message": "任务已中止"}
+                    yield {"type": "done", "session_id": task.session_id, "task_id": task.task_id, "status": rec["status"], "steps": steps_used, "cancelled": True, "task_record": rec}
+                    return
+
                 call_id = str(tc.get("id") or f"call_{uuid.uuid4().hex[:10]}")
                 fn = tc.get("function") or {}
                 tool_name = str(fn.get("name") or "").strip()
@@ -963,8 +1503,10 @@ class AGCAgentHarness:
                 meta = self._tool_meta(tool_name)
                 tool_title = str((meta.get("annotations") or {}).get("title") or tool_name)
 
+                task.add_log(f"调用工具：{tool_title}", min(92, task.percent + 6))
                 yield {
                     "type": "tool_start",
+                    "task_id": task.task_id,
                     "call_id": call_id,
                     "name": tool_name,
                     "title": tool_title,
@@ -976,25 +1518,28 @@ class AGCAgentHarness:
                 payload, is_err = self._call_mcp_tool(tool_name, parsed_args, allow_confirm=False)
                 elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
 
-                # 检查是否触发高危安全门控：挂起生成人工审批单并暂停本轮循环
                 if isinstance(payload, dict) and payload.get("blocked_by_safety_guard"):
                     aid = uuid.uuid4().hex[:12]
                     ap = PendingApproval(
                         approval_id=aid,
-                        session_id=sid,
+                        session_id=task.session_id,
+                        task_id=task.task_id,
                         tool_call_id=call_id,
                         tool_name=tool_name,
                         tool_title=tool_title,
                         arguments=parsed_args,
                         action_desc=str(payload.get("action") or tool_title),
                         impact=str(payload.get("impact") or payload.get("message") or ""),
-                        lang=lang,
-                        page=page,
+                        lang=task.lang,
+                        page=task.page,
                     )
+                    task.add_log(f"安全门控挂起审批：{ap.action_desc}", 80)
                     with self._lock:
                         self._approvals[aid] = ap
+                    self._upsert_history_record(task.to_record(), persist=False)
                     yield {
                         "type": "approval_required",
+                        "task_id": task.task_id,
                         "approval_id": aid,
                         "call_id": call_id,
                         "tool": tool_name,
@@ -1003,12 +1548,32 @@ class AGCAgentHarness:
                         "action": ap.action_desc,
                         "impact": ap.impact,
                     }
-                    yield {"type": "done", "session_id": sid, "steps": steps_used, "awaiting_approval": True}
+                    yield {
+                        "type": "done",
+                        "session_id": task.session_id,
+                        "task_id": task.task_id,
+                        "status": "working",
+                        "steps": steps_used,
+                        "awaiting_approval": True,
+                        "task_record": task.to_record(),
+                    }
                     return
 
                 brief = _build_tool_brief(tool_name, payload, is_err)
+                task.tools.append(
+                    {
+                        "call_id": call_id,
+                        "name": tool_name,
+                        "title": tool_title,
+                        "ok": not is_err,
+                        "elapsed_ms": elapsed_ms,
+                        "brief": brief,
+                    }
+                )
+                task.add_log(f"{tool_title}：{brief}", min(94, task.percent + 4))
                 yield {
                     "type": "tool_result",
+                    "task_id": task.task_id,
                     "call_id": call_id,
                     "name": tool_name,
                     "title": tool_title,
@@ -1029,36 +1594,37 @@ class AGCAgentHarness:
                     }
                 )
 
-        # 达到 max_steps 上限，输出收束提示
-        final_note = f"已执行 {cfg.max_steps} 步工具调用，为控制耗时已停止继续展开。可基于以上实测结果继续追问。"
-        history.append({"role": "assistant", "content": final_note})
-        yield {"type": "delta", "text": final_note}
-        yield {"type": "done", "session_id": sid, "steps": steps_used}
+            if step >= cfg.max_steps and not task.steer_queue:
+                break
 
-    # ---- 无 Key / 离线本地智能编排兜底（确保开箱即可发挥真实工程作用） ----
+        final_note = f"已执行 {steps_used} 步工具调用，为控制耗时已停止继续展开。可基于以上实测结果继续追问。"
+        task.reply_parts.append(final_note)
+        history.append({"role": "assistant", "content": final_note})
+        task.add_log("达到最大步数上限，自动收束", 100)
+        rec = self._finalize_task(task, "done")
+        yield {"type": "delta", "text": final_note}
+        yield {"type": "done", "session_id": task.session_id, "task_id": task.task_id, "status": rec["status"], "steps": steps_used, "task_record": rec}
+
+    # ---- 无 Key / 离线本地智能编排兜底（支持中止与运行中热插入补充） ----
 
     def _run_offline_harness(
         self,
         *,
-        sid: str,
-        user_text: str,
-        page: str,
-        lang: str,
+        task: ActiveTask,
         history: List[Dict[str, Any]],
     ) -> Iterator[Dict[str, Any]]:
         """未配置 DeepSeek API Key 时的本地规则 Harness：直接编排调用真实 MCP 工具生成结构化报告。"""
-        q = user_text.lower()
-
-        def _exec(tool_name: str, args: Optional[Dict[str, Any]] = None) -> Iterator[Tuple[str, Any]]:
-            return iter(())  # 占位类型说明，实际用内联 helper
+        q = task.prompt.lower()
 
         def _invoke(tool_name: str, args: Optional[Dict[str, Any]] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any], bool]:
             cid = f"local_{uuid.uuid4().hex[:8]}"
             meta = self._tool_meta(tool_name)
             title = str((meta.get("annotations") or {}).get("title") or tool_name)
+            task.add_log(f"调用工具：{title}", min(85, task.percent + 14))
             evs: List[Dict[str, Any]] = [
                 {
                     "type": "tool_start",
+                    "task_id": task.task_id,
                     "call_id": cid,
                     "name": tool_name,
                     "title": title,
@@ -1069,15 +1635,21 @@ class AGCAgentHarness:
             t0 = time.perf_counter()
             data, is_err = self._call_mcp_tool(tool_name, args or {}, allow_confirm=False)
             ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            brief = _build_tool_brief(tool_name, data, is_err)
+            task.tools.append(
+                {"call_id": cid, "name": tool_name, "title": title, "ok": not is_err, "elapsed_ms": ms, "brief": brief}
+            )
+            task.add_log(f"{title}：{brief}", min(92, task.percent + 6))
             evs.append(
                 {
                     "type": "tool_result",
+                    "task_id": task.task_id,
                     "call_id": cid,
                     "name": tool_name,
                     "title": title,
                     "ok": not is_err,
                     "elapsed_ms": ms,
-                    "brief": _build_tool_brief(tool_name, data, is_err),
+                    "brief": brief,
                     "data": data,
                 }
             )
@@ -1085,12 +1657,19 @@ class AGCAgentHarness:
                 evs.append({"type": "ui_refresh", "tool": tool_name})
             return evs, data, is_err
 
-        yield {"type": "status", "text": "本地规则编排模式：正在调用实时 MCP 工具采集数据..."}
+        st_msg = "本地规则编排模式：正在调用实时 MCP 工具采集数据..."
+        task.add_log(st_msg, 15)
+        yield {"type": "status", "text": st_msg, "percent": task.percent, "task_id": task.task_id}
+
+        if task.cancel_event.is_set():
+            rec = self._finalize_task(task, "cancelled")
+            yield {"type": "cancelled", "task_id": task.task_id, "message": "任务已中止"}
+            yield {"type": "done", "session_id": task.session_id, "task_id": task.task_id, "status": rec["status"], "steps": 0, "cancelled": True, "task_record": rec}
+            return
 
         lines: List[str] = []
         steps = 0
 
-        # 1. 四方案横向比选
         if any(k in q for k in ("比选", "四方案", "方案对比", "compare", "preset", "сравн")):
             evs, cmp_d, is_err = _invoke("agc_sim_compare_scenarios", {})
             for e in evs:
@@ -1120,7 +1699,6 @@ class AGCAgentHarness:
             else:
                 lines.append(f"四方案比选失败：{cmp_d.get('error', '无数据')}")
 
-        # 2. 暴风雪反事故推演（推演后自动复位回实测）
         elif any(k in q for k in ("暴风雪", "大风切出", "blizzard", "katabatic", "пург", "ураган")):
             evs0, base_snap, _ = _invoke("agc_monitor_get_snapshot", {})
             for e in evs0:
@@ -1131,7 +1709,7 @@ class AGCAgentHarness:
             )
             for e in evs1:
                 yield e
-            evs2, rst_res, _ = _invoke(
+            evs2, _rst, _ = _invoke(
                 "agc_sim_antarctic_environment",
                 {"action": "reset", "recalculate": True},
             )
@@ -1151,7 +1729,6 @@ class AGCAgentHarness:
             lines.append(f"| 储能总目标 (kW) | {bm.get('storage_target_kw', '--')} | {sm.get('storage_target_kw', '--')} | 协同平滑缺额 |")
             lines.append("\n✓ 推演结束后已自动执行 `reset` 复位回 SCADA 实时气象，未产生任何现场下发。")
 
-        # 3. 沙盒预演
         elif any(k in q for k in ("预演", "沙盒", "sandbox", "preview", "песочниц")):
             preset = "aggressive_renewable" if any(k in q for k in ("绿电", "aggressive", "消纳", "виэ")) else "standard"
             evs, pv, is_err = _invoke("agc_sim_preview_strategy", {"preset": preset})
@@ -1169,7 +1746,6 @@ class AGCAgentHarness:
             else:
                 lines.append(f"沙盒预演失败：{pv.get('error', '未知错误')}")
 
-        # 4. 弃电原因诊断
         elif any(k in q for k in ("弃电", "弃风", "弃光", "curtail", "огранич")):
             evs1, ctrl, _ = _invoke("agc_monitor_get_agc_status", {})
             for e in evs1:
@@ -1188,7 +1764,6 @@ class AGCAgentHarness:
             lines.append(f"- **设备三态分布**：闭环 `{counts.get('closed', 0)}` 台 · 跟踪 `{counts.get('track', 0)}` 台 · 开环 `{counts.get('open', 0)}` 台")
             lines.append("\n**建议**：可点击上方「四方案同断面比选」或「绿电优先沙盒预演」量化评估放宽步长与提高弃电权重后的改善幅度。")
 
-        # 5. 单机跟踪偏差与回执排查
         elif any(k in q for k in ("偏差", "跟踪", "回执", "指令", "tracking", "ack", "слеж")):
             evs1, cmds, _ = _invoke("agc_cmd_list_commands", {"kind": "all"})
             for e in evs1:
@@ -1218,7 +1793,6 @@ class AGCAgentHarness:
                     f"RMSE `{st.get('rmse_kw', '--')} kW` · 最大偏差 `{st.get('max_abs_err_kw', '--')} kW`"
                 )
 
-        # 6. 默认 / 接班全站巡检
         else:
             evs1, health, _ = _invoke("agc_monitor_get_health", {})
             for e in evs1:
@@ -1248,8 +1822,19 @@ class AGCAgentHarness:
             risk = "当前处于开环态，测点与评估正常，可按需开展预演或投闭环。" if bad_meas.get("total_matched", 0) == 0 else "存在无效 SCADA 测点，建议先在「实时量测 → 仅看异常」核查后再投闭环。"
             lines.append(f"\n**值班建议**：{risk}")
 
+        # 消费运行期间插入的补充指令
+        steers = self._consume_pending_steers(task, history)
+        if steers:
+            lines.append("\n### 已吸收运行中插入指令")
+            for s_txt in steers:
+                yield {"type": "steer_applied", "task_id": task.task_id, "text": s_txt}
+                lines.append(f"- ↳ `{s_txt}`（已记入当前上下文；配置 DeepSeek API Key 后将按插入要求自动重规划多步推理）")
+
         lines.append("\n> 当前为 **本地规则编排模式**（已直连真实 28 个 MCP 工具）；点击右上角「配置」填入 **DeepSeek API Key** 即可开启自由自然语言多轮深度推理与交互调控。")
         final_text = "\n".join(lines)
+        task.reply_parts.append(final_text)
         history.append({"role": "assistant", "content": final_text})
+        task.add_log("本地规则编排完成", 100)
+        rec = self._finalize_task(task, "done")
         yield {"type": "delta", "text": final_text}
-        yield {"type": "done", "session_id": sid, "steps": steps}
+        yield {"type": "done", "session_id": task.session_id, "task_id": task.task_id, "status": rec["status"], "steps": steps, "task_record": rec}

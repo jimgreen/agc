@@ -175,6 +175,7 @@ function applyThemeChoice(themeId, persist = true) {
   syncThemePickerTrigger(theme);
   renderThemePopover();
   redrawActiveCharts();
+  if (typeof syncAiAssistantTheme === "function") syncAiAssistantTheme();
 }
 
 function updateTopbar() {

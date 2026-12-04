@@ -5,13 +5,17 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
+import re
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from agc_ai_harness import AGCAgentHarness, DeepSeekClient
@@ -342,6 +346,357 @@ class AGCAiHarnessTests(unittest.TestCase):
         # 4. 清空会话
         rst = _http_json(f"{self.base_url}/api/ai/sessions/reset", method="POST", body={"session_id": "ds_hr"})
         self.assertTrue(rst["ok"])
+
+    def test_steer_inject_cancel_and_history_crud(self) -> None:
+        """验证运行中热插入（Steer）、优雅中止（Cancel）、运行中删除保护与历史 CRUD。"""
+        _http_json(
+            f"{self.base_url}/api/ai/config",
+            method="POST",
+            body={"api_key": "sk-mock-key-steer", "model": "deepseek-chat"},
+        )
+
+        # ---- 1. Steer 热插入：第 1 步阻塞等待外部注入，第 2 步断言模型收到插入内容 ----
+        entered_step1 = threading.Event()
+        release_step1 = threading.Event()
+        seen_messages: List[List[Dict[str, Any]]] = []
+
+        class _SteerDeepSeekClient(DeepSeekClient):
+            def stream_chat(
+                self,
+                *,
+                base_url: str,
+                api_key: str,
+                model: str,
+                messages: Sequence[Mapping[str, Any]],
+                tools: Optional[Sequence[Mapping[str, Any]]] = None,
+                temperature: float = 0.2,
+                timeout_seconds: Optional[float] = None,
+            ) -> Iterator[Dict[str, Any]]:
+                snap = [dict(m) for m in messages]
+                seen_messages.append(snap)
+                if len(seen_messages) == 1:
+                    entered_step1.set()
+                    release_step1.wait(timeout=5.0)
+                    yield {
+                        "type": "turn_end",
+                        "content": "",
+                        "reasoning_content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_steer_ov",
+                                "type": "function",
+                                "function": {"name": "agc_monitor_get_snapshot", "arguments": "{}"},
+                            }
+                        ],
+                    }
+                    return
+                yield {"type": "delta", "text": "已吸收补充指令并完成评估。"}
+                yield {"type": "turn_end", "content": "已吸收补充指令并完成评估。", "tool_calls": []}
+
+        self.harness.llm_client = _SteerDeepSeekClient()
+        sse_box: Dict[str, Any] = {}
+
+        def _run_steer_chat() -> None:
+            sse_box["events"] = _post_sse(
+                f"{self.base_url}/api/ai/chat",
+                {"session_id": "steer_s1", "message": "检查当前全站状态", "page": "wallboard", "lang": "zh-CN"},
+            )
+
+        t1 = threading.Thread(target=_run_steer_chat, daemon=True)
+        t1.start()
+        self.assertTrue(entered_step1.wait(timeout=5.0), "未进入第 1 步 DeepSeek 调用")
+
+        # 确认运行中任务不可被删除（保护运行中任务）
+        running_hist = _http_json(f"{self.base_url}/api/ai/history?session_id=steer_s1")["items"]
+        self.assertEqual(len(running_hist), 1)
+        active_tid = running_hist[0]["task_id"]
+        self.assertEqual(running_hist[0]["status"], "working")
+        del_working = _http_json(
+            f"{self.base_url}/api/ai/history/delete",
+            method="POST",
+            body={"session_id": "steer_s1", "task_ids": [active_tid]},
+        )
+        self.assertEqual(del_working["deleted"], 0)
+        self.assertIn(active_tid, del_working["skipped_working"])
+
+        # 跨 session 注入必须被隔离拒绝
+        wrong_steer = _http_json(
+            f"{self.base_url}/api/ai/steer",
+            method="POST",
+            body={"session_id": "other_user", "task_id": active_tid, "text": "越权插入"},
+        )
+        self.assertFalse(wrong_steer["injected"])
+
+        # 本 session 热插入补充指令
+        steer_text = "请同时补充新能源弃风率评估"
+        ok_steer = _http_json(
+            f"{self.base_url}/api/ai/steer",
+            method="POST",
+            body={"session_id": "steer_s1", "task_id": active_tid, "text": steer_text},
+        )
+        self.assertTrue(ok_steer["injected"])
+        self.assertEqual(ok_steer["task_id"], active_tid)
+
+        # 放行第 1 步，等待 SSE 完成
+        release_step1.set()
+        t1.join(timeout=10.0)
+        self.assertFalse(t1.is_alive())
+        evs1 = sse_box["events"]
+        self.assertTrue(any(e["type"] == "steer_applied" and steer_text in e.get("text", "") for e in evs1))
+        self.assertTrue(any(e["type"] == "done" and e.get("status") == "done" for e in evs1))
+        self.assertGreaterEqual(len(seen_messages), 2)
+        second_round_blob = json.dumps(seen_messages[1], ensure_ascii=False)
+        self.assertIn(steer_text, second_round_blob)
+
+        # 历史库落盘校验与关键词检索
+        q = urlencode({"session_id": "steer_s1", "keyword": "弃风率"})
+        hist_after = _http_json(f"{self.base_url}/api/ai/history?{q}")["items"]
+        self.assertEqual(len(hist_after), 1)
+        self.assertEqual(hist_after[0]["status"], "done")
+        self.assertTrue(any(s["text"] == steer_text for s in hist_after[0].get("steers", [])))
+
+        # ---- 2. 优雅中止（Cancel）+ 跨用户中止隔离 ----
+        entered_cancel = threading.Event()
+        release_cancel = threading.Event()
+
+        class _CancelDeepSeekClient(DeepSeekClient):
+            def stream_chat(
+                self,
+                *,
+                base_url: str,
+                api_key: str,
+                model: str,
+                messages: Sequence[Mapping[str, Any]],
+                tools: Optional[Sequence[Mapping[str, Any]]] = None,
+                temperature: float = 0.2,
+                timeout_seconds: Optional[float] = None,
+            ) -> Iterator[Dict[str, Any]]:
+                entered_cancel.set()
+                release_cancel.wait(timeout=5.0)
+                yield {"type": "delta", "text": "半截输出"}
+                yield {"type": "turn_end", "content": "半截输出", "tool_calls": []}
+
+        self.harness.llm_client = _CancelDeepSeekClient()
+        cancel_box: Dict[str, Any] = {}
+
+        def _run_cancel_chat() -> None:
+            cancel_box["events"] = _post_sse(
+                f"{self.base_url}/api/ai/chat",
+                {"session_id": "steer_s1", "message": "长耗时分析任务", "page": "wallboard", "lang": "zh-CN"},
+            )
+
+        t2 = threading.Thread(target=_run_cancel_chat, daemon=True)
+        t2.start()
+        self.assertTrue(entered_cancel.wait(timeout=5.0))
+
+        # 跨用户 cancel 必须无法中止 steer_s1 的任务
+        wrong_cancel = _http_json(
+            f"{self.base_url}/api/ai/cancel",
+            method="POST",
+            body={"session_id": "stranger_99"},
+        )
+        self.assertEqual(wrong_cancel["cancelled_task_ids"], [])
+
+        # 本用户 cancel 成功中止
+        ok_cancel = _http_json(
+            f"{self.base_url}/api/ai/cancel",
+            method="POST",
+            body={"session_id": "steer_s1"},
+        )
+        self.assertEqual(len(ok_cancel["cancelled_task_ids"]), 1)
+        release_cancel.set()
+        t2.join(timeout=10.0)
+        self.assertFalse(t2.is_alive())
+        evs2 = cancel_box["events"]
+        self.assertTrue(any(e["type"] == "done" and e.get("status") == "cancelled" for e in evs2))
+
+        # ---- 3. 历史筛选、单条删除与清空 ----
+        cancelled_items = _http_json(f"{self.base_url}/api/ai/history?session_id=steer_s1&status=cancelled")["items"]
+        self.assertEqual(len(cancelled_items), 1)
+        cancelled_tid = cancelled_items[0]["task_id"]
+
+        del_one = _http_json(
+            f"{self.base_url}/api/ai/history/delete",
+            method="POST",
+            body={"session_id": "steer_s1", "task_ids": [cancelled_tid]},
+        )
+        self.assertEqual(del_one["deleted"], 1)
+
+        remain = _http_json(f"{self.base_url}/api/ai/history?session_id=steer_s1")["items"]
+        self.assertEqual(len(remain), 1)
+        self.assertEqual(remain[0]["task_id"], active_tid)
+
+        clr = _http_json(
+            f"{self.base_url}/api/ai/history/clear",
+            method="POST",
+            body={"session_id": "steer_s1"},
+        )
+        self.assertEqual(clr["deleted"], 1)
+        self.assertEqual(len(_http_json(f"{self.base_url}/api/ai/history?session_id=steer_s1")["items"]), 0)
+
+    def test_multi_user_55_concurrent_isolation(self) -> None:
+        """实测 55 名并发用户独立使用 AI 交互（含工具调用、SQLite WAL 历史、删改隔离与审批隔离）。"""
+
+        class _ConcurrentDeepSeekClient(DeepSeekClient):
+            """无状态线程安全 Mock：按消息中的 UID 令牌独立返回工具调用与专属回复。"""
+
+            def stream_chat(
+                self,
+                *,
+                base_url: str,
+                api_key: str,
+                model: str,
+                messages: Sequence[Mapping[str, Any]],
+                tools: Optional[Sequence[Mapping[str, Any]]] = None,
+                temperature: float = 0.2,
+                timeout_seconds: Optional[float] = None,
+            ) -> Iterator[Dict[str, Any]]:
+                uid = "UNKNOWN"
+                has_tool_result = False
+                for m in messages:
+                    role = str(m.get("role") or "")
+                    content = str(m.get("content") or "")
+                    if role == "user":
+                        match = re.search(r"UID=(user_\d+)", content)
+                        if match:
+                            uid = match.group(1)
+                    elif role == "tool":
+                        has_tool_result = True
+
+                if not has_tool_result:
+                    # 轻微错峰，制造真实 55 并发交错窗口
+                    time.sleep(0.01)
+                    yield {
+                        "type": "turn_end",
+                        "content": "",
+                        "reasoning_content": f"为 {uid} 查询实时总览",
+                        "tool_calls": [
+                            {
+                                "id": f"call_{uid}",
+                                "type": "function",
+                                "function": {"name": "agc_monitor_get_snapshot", "arguments": "{}"},
+                            }
+                        ],
+                    }
+                    return
+
+                reply = f"专属诊断完成::{uid}::零冲突"
+                yield {"type": "delta", "text": reply}
+                yield {"type": "turn_end", "content": reply, "tool_calls": []}
+
+        self.harness.llm_client = _ConcurrentDeepSeekClient()
+        _http_json(
+            f"{self.base_url}/api/ai/config",
+            method="POST",
+            body={"api_key": "sk-mock-55-users", "model": "deepseek-chat"},
+        )
+
+        user_count = 55
+        user_ids = [f"user_{i:02d}" for i in range(user_count)]
+
+        def _worker(uid: str) -> Dict[str, Any]:
+            evs = _post_sse(
+                f"{self.base_url}/api/ai/chat",
+                {
+                    "session_id": uid,
+                    "message": f"请体检全站 UID={uid}",
+                    "page": "wallboard",
+                    "lang": "zh-CN",
+                },
+            )
+            deltas = "".join(str(e.get("text") or "") for e in evs if e.get("type") == "delta")
+            done_evs = [e for e in evs if e.get("type") == "done"]
+            err_evs = [e for e in evs if e.get("type") == "error"]
+            tool_res = [e for e in evs if e.get("type") == "tool_result" and e.get("ok")]
+            return {
+                "uid": uid,
+                "deltas": deltas,
+                "done": done_evs[-1] if done_evs else None,
+                "errors": err_evs,
+                "tool_count": len(tool_res),
+            }
+
+        # 55 并发同时发起完整 DeepSeek + MCP 工具流式对话
+        with concurrent.futures.ThreadPoolExecutor(max_workers=user_count) as pool:
+            results = list(pool.map(_worker, user_ids))
+
+        self.assertEqual(len(results), user_count)
+        for res in results:
+            uid = res["uid"]
+            self.assertEqual(res["errors"], [], f"{uid} 出现异常事件: {res['errors']}")
+            self.assertIsNotNone(res["done"], f"{uid} 未收到 done 事件")
+            self.assertEqual(res["done"]["status"], "done")
+            self.assertGreaterEqual(res["tool_count"], 1)
+            self.assertEqual(res["deltas"], f"专属诊断完成::{uid}::零冲突")
+
+        # 并发读取 55 人的独立历史：每人只看到自己的 1 条记录，绝无串台
+        def _fetch_hist(uid: str) -> tuple[str, List[Dict[str, Any]]]:
+            return uid, _http_json(f"{self.base_url}/api/ai/history?session_id={uid}")["items"]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=user_count) as pool:
+            hist_map = dict(pool.map(_fetch_hist, user_ids))
+
+        for uid in user_ids:
+            items = hist_map[uid]
+            self.assertEqual(len(items), 1, f"{uid} 历史数量异常: {len(items)}")
+            self.assertEqual(items[0]["session_id"], uid)
+            self.assertIn(f"UID={uid}", items[0]["prompt"])
+            self.assertEqual(items[0]["reply"], f"专属诊断完成::{uid}::零冲突")
+
+        # 隔离删改检验：user_00 清空自己历史、user_01 试图删 user_02 的 task_id
+        u0_clear = _http_json(
+            f"{self.base_url}/api/ai/history/clear",
+            method="POST",
+            body={"session_id": "user_00"},
+        )
+        self.assertEqual(u0_clear["deleted"], 1)
+        self.assertEqual(len(_http_json(f"{self.base_url}/api/ai/history?session_id=user_00")["items"]), 0)
+
+        u2_tid = hist_map["user_02"][0]["task_id"]
+        cross_del = _http_json(
+            f"{self.base_url}/api/ai/history/delete",
+            method="POST",
+            body={"session_id": "user_01", "task_ids": [u2_tid]},
+        )
+        self.assertEqual(cross_del["deleted"], 0)
+
+        # 确认其余 54 名用户历史 100% 完整无损
+        for uid in user_ids[1:]:
+            items = _http_json(f"{self.base_url}/api/ai/history?session_id={uid}")["items"]
+            self.assertEqual(len(items), 1, f"{uid} 的历史被他人操作误影响")
+
+        # 跨用户高危审批隔离检验：user_03 的待审批单，user_04 不能批准
+        self.harness.llm_client = _FakeDeepSeekClient(
+            script=[
+                [
+                    {
+                        "type": "turn_end",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_iso_ap",
+                                "type": "function",
+                                "function": {
+                                    "name": "agc_ctrl_set_mode_and_auto",
+                                    "arguments": json.dumps({"loop_mode": "closed"}),
+                                },
+                            }
+                        ],
+                    }
+                ]
+            ]
+        )
+        evs_ap = _post_sse(
+            f"{self.base_url}/api/ai/chat",
+            {"session_id": "user_03", "message": "切闭环", "page": "agc-control", "lang": "zh-CN"},
+        )
+        aid = [e for e in evs_ap if e["type"] == "approval_required"][0]["approval_id"]
+        evs_hijack = _post_sse(
+            f"{self.base_url}/api/ai/approve",
+            {"session_id": "user_04", "approval_id": aid, "approved": True},
+        )
+        self.assertTrue(any(e["type"] == "error" for e in evs_hijack))
+        self.assertEqual(self.service.loop_mode, "open")
 
 
 if __name__ == "__main__":

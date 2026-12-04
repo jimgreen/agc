@@ -38,10 +38,11 @@ HMI_DIR = Path(__file__).resolve().parent / "hmi"
 
 
 class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
-    """Windows 下启用排他端口绑定，避免多实例静默重叠监听。"""
+    """Windows 下启用排他端口绑定与高并发连接队列，支持 50+ 用户同时保持 SSE 长连接。"""
 
     daemon_threads = True
     allow_reuse_address = False
+    request_queue_size = 256
 
     def server_bind(self) -> None:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -50,6 +51,15 @@ class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
             except OSError:
                 pass
         super().server_bind()
+
+    def server_close(self) -> None:
+        harness = getattr(getattr(self, "RequestHandlerClass", None), "ai_harness_ref", None)
+        if harness is not None and hasattr(harness, "close"):
+            try:
+                harness.close()
+            except Exception:
+                pass
+        super().server_close()
 
 
 def _parse_int(qs: Dict[str, list[str]], key: str, default: int) -> int:
@@ -395,6 +405,19 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                 if path == "/api/ai/presets":
                     lang = (qs.get("lang") or ["zh-CN"])[0]
                     self._send_json({"ok": True, "presets": ai_harness.get_presets(lang)})
+                    return
+
+                if path == "/api/ai/history":
+                    sid = (qs.get("session_id") or [""])[0]
+                    kw = (qs.get("keyword") or [""])[0]
+                    st = (qs.get("status") or ["all"])[0]
+                    lim = _parse_int(qs, "limit", 120)
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "items": ai_harness.list_history(session_id=sid, keyword=kw, status=st, limit=lim),
+                        }
+                    )
                     return
 
                 if path == "/api/snapshot":
@@ -860,8 +883,42 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                         ai_harness.stream_approve(
                             approval_id=str(body.get("approval_id") or ""),
                             approved=bool(body.get("approved", False)),
+                            session_id=str(body.get("session_id") or ""),
                         )
                     )
+                    return
+
+                if path == "/api/ai/steer":
+                    res = ai_harness.steer_task(
+                        session_id=str(body.get("session_id") or ""),
+                        task_id=str(body.get("task_id") or ""),
+                        text=str(body.get("text") or ""),
+                    )
+                    self._send_json(res)
+                    return
+
+                if path == "/api/ai/cancel":
+                    res = ai_harness.cancel_task(
+                        session_id=str(body.get("session_id") or ""),
+                        task_id=str(body.get("task_id") or ""),
+                    )
+                    self._send_json(res)
+                    return
+
+                if path == "/api/ai/history/delete":
+                    raw_ids = body.get("task_ids")
+                    if raw_ids is None and body.get("task_id"):
+                        raw_ids = [body.get("task_id")]
+                    res = ai_harness.delete_history(
+                        list(raw_ids or []),
+                        session_id=str(body.get("session_id") or ""),
+                    )
+                    self._send_json(res)
+                    return
+
+                if path == "/api/ai/history/clear":
+                    res = ai_harness.clear_history(session_id=str(body.get("session_id") or ""))
+                    self._send_json(res)
                     return
 
                 self._send_json({"ok": False, "error": f"未知接口: {path}"}, HTTPStatus.NOT_FOUND)
