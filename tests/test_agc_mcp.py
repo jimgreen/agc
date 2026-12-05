@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import tempfile
 import threading
@@ -613,8 +614,52 @@ class AGCMcpServerTests(unittest.TestCase):
                 parsed = json.loads(json.loads(raw_call.decode("utf-8"))["result"]["content"][0]["text"])
                 self.assertTrue(parsed.get("ok"))
         finally:
+            bridge.close()
             standalone.shutdown()
             standalone.server_close()
+
+    def test_mcp_gzip_slim_payload_and_loopback_normalization(self) -> None:
+        """验证 MCP 响应 gzip 压缩、默认载荷瘦身（剥离 26KB 内部拓扑矩阵与 raw）、按需展开及 localhost 归一化。"""
+        # 1. localhost 代理地址自动归一化为 127.0.0.1，且 mode=auto 探活无锁死
+        b_local = AGCBackendBridge(mode="auto", base_url=f"http://localhost:{self.port}")
+        self.assertEqual(b_local.base_url, f"http://127.0.0.1:{self.port}")
+        try:
+            self.assertTrue(b_local.get_health()["ok"])
+            self.assertEqual(b_local.resolved_mode, "proxy")
+            # 复用同一 Keep-Alive 连接二次调用
+            self.assertTrue(b_local.get_health()["ok"])
+        finally:
+            b_local.close()
+
+        # 2. 先算一拍让快照与策略表就绪
+        self._tool_call("agc_ctrl_run_cycle", {})
+
+        # 3. 校验默认响应已剥离重型内部拓扑调试键与设备 raw 字段
+        _, snap = self._tool_call("agc_monitor_get_snapshot", {})
+        metrics = (snap.get("latest_strategy_summary") or {}).get("metrics") or {}
+        for heavy_key in ("dcTransferGroups", "optimizationIslands", "hydrogenControl"):
+            self.assertNotIn(heavy_key, metrics)
+
+        _, dev_list = self._tool_call("agc_monitor_list_devices", {})
+        self.assertGreaterEqual(len(dev_list.get("items") or []), 3)
+        for item in dev_list["items"]:
+            self.assertNotIn("raw", item)
+
+        # 按需 include_raw=True 仍可完整取回 raw
+        _, dev_raw = self._tool_call("agc_monitor_list_devices", {"include_raw": True, "limit": 2})
+        self.assertTrue(any("raw" in item for item in dev_raw["items"]))
+
+        # 4. 校验 /mcp 支持 Accept-Encoding: gzip 压缩传输
+        st, hdrs, raw_gz = _http_request(
+            f"{self.base_url}/mcp",
+            method="POST",
+            payload={"jsonrpc": "2.0", "id": 99, "method": "tools/list", "params": {}},
+            headers={"Accept": "application/json", "Accept-Encoding": "gzip"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(hdrs.get("content-encoding"), "gzip")
+        decoded = json.loads(gzip.decompress(raw_gz).decode("utf-8"))
+        self.assertEqual(len(decoded["result"]["tools"]), 28)
 
 
 if __name__ == "__main__":

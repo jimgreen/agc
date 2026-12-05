@@ -210,5 +210,6 @@ Web HMI 顶栏已内置实用化、非阻塞的 **AI 助手工作台弹窗**（�
 - **模型接入与 Agent Harness 闭环**：支持环境变量 `DEEPSEEK_API_KEY`（可选 `DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL`）或弹窗内配置 `deepseek-chat` / `deepseek-reasoner` / 自定义 OpenAI 兼容网关并一键测试连通性；未配置 Key 时自动回退本地规则编排模式。自动注入当前页与实时态势上下文，支持最多 8 步多轮 MCP 工具调用；对 6 类高危控机/写库操作强制剥离模型 `confirm` 参数并弹出 **Human-in-the-Loop 高危审批卡**，经值班员二次确认后方可执行并自动刷新 HMI 主画面。
 - **50+ 人独立并发零冲突后端**：按 `session_id` 全链路隔离会话上下文、独立会话锁、活跃任务、热插入、中止与高危审批归属校验；历史持久化采用独立 **SQLite WAL 并发库**（`agc_ai_history.db`，与 `agc.db` 隔离，启用 `WAL`、`busy_timeout=10000` 与 `(session_id, created_at DESC)` 复合索引），HTTP 监听队列扩容至 `256`，实测 55 名用户同时并发交互与历史读写零冲突、零串台。
 - **接口端点**：`GET/POST /api/ai/config`、`POST /api/ai/test`、`GET /api/ai/presets`、`POST /api/ai/chat`（SSE）、`POST /api/ai/approve`（SSE）、`POST /api/ai/steer`、`POST /api/ai/cancel`、`GET /api/ai/history`、`POST /api/ai/history/delete`、`POST /api/ai/history/clear`、`POST /api/ai/sessions/reset`。
-- **单测验证**：`.\.venv\Scripts\python.exe -X utf8 -m unittest tests/test_agc_ai_harness.py -v`（6 组 AI 专项单测含 55 人并发压测；全量 77 项测试在 Python 3.11.9 下全部通过）。
+- **高性能低延迟传输**：主服务监听 `127.0.0.1` 时自动伴生 IPv6 `::1` 同端口监听，彻底消除 Windows 下访问 `localhost` 的 2 秒 IPv6 SYN 超时；启用 `TCP_NODELAY` 与 `/mcp` 响应 `gzip` 协商压缩；默认精简底层调试矩阵/冗余 `raw` 字典与超长日志/采样点（可按需参数展开）；独立 `run_agc_mcp.py` 延迟加载重型计算依赖并通过 Keep-Alive 复用连接；`agc.db` 新增联合索引与四方案同参数去重缓存。
+- **单测验证**：`.\.venv\Scripts\python.exe -X utf8 -m unittest tests/test_agc_mcp.py tests/test_agc_ai_harness.py -v`（7 组 MCP 单测 + 6 组 AI 专项单测含 55 人并发压测；全量 78 项测试在 Python 3.11.9 下全部通过）。
 

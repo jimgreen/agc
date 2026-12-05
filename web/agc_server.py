@@ -37,12 +37,60 @@ from agc_service import AGCRealtimeService, STRATEGY_PRESETS
 HMI_DIR = Path(__file__).resolve().parent / "hmi"
 
 
+class _IPv6LoopbackCompanionServer(ThreadingHTTPServer):
+    """伴生 IPv6 ::1 监听服务，彻底消除 Windows 客户端访问 localhost 时 2 秒 IPv6 SYN 超时。"""
+
+    address_family = socket.AF_INET6
+    daemon_threads = True
+    allow_reuse_address = False
+    request_queue_size = 256
+
+    def server_bind(self) -> None:
+        try:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        except OSError:
+            pass
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
+        super().server_bind()
+
+    def get_request(self):
+        conn, addr = super().get_request()
+        try:
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        return conn, addr
+
+
 class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
-    """Windows 下启用排他端口绑定与高并发连接队列，支持 50+ 用户同时保持 SSE 长连接。"""
+    """Windows 下启用排他端口绑定、TCP_NODELAY 与 IPv6 ::1 伴生监听，支持 50+ 并发与毫秒级 localhost 访问。"""
 
     daemon_threads = True
     allow_reuse_address = False
     request_queue_size = 256
+
+    def __init__(self, server_address, RequestHandlerClass, bind_and_activate: bool = True) -> None:
+        self._ipv6_companion: Optional[_IPv6LoopbackCompanionServer] = None
+        self._ipv6_thread: Optional[threading.Thread] = None
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate=bind_and_activate)
+        # 绑定固定端口的 127.0.0.1 时自动伴生监听 [::1]:port，避免 Windows 下 localhost 撞 2 秒超时
+        host_str = str(server_address[0] or "").strip()
+        req_port = int(server_address[1] or 0)
+        if bind_and_activate and host_str == "127.0.0.1" and req_port > 0 and socket.has_ipv6:
+            try:
+                bound_port = int(self.server_address[1])
+                comp = _IPv6LoopbackCompanionServer(("::1", bound_port), RequestHandlerClass)
+                th = threading.Thread(target=comp.serve_forever, name=f"ipv6-loopback-{bound_port}", daemon=True)
+                th.start()
+                self._ipv6_companion = comp
+                self._ipv6_thread = th
+            except OSError:
+                self._ipv6_companion = None
+                self._ipv6_thread = None
 
     def server_bind(self) -> None:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -52,7 +100,29 @@ class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
                 pass
         super().server_bind()
 
+    def get_request(self):
+        conn, addr = super().get_request()
+        try:
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        return conn, addr
+
+    def shutdown(self) -> None:
+        if self._ipv6_companion is not None:
+            try:
+                self._ipv6_companion.shutdown()
+            except Exception:
+                pass
+        super().shutdown()
+
     def server_close(self) -> None:
+        if self._ipv6_companion is not None:
+            try:
+                self._ipv6_companion.server_close()
+            except Exception:
+                pass
+            self._ipv6_companion = None
         harness = getattr(getattr(self, "RequestHandlerClass", None), "ai_harness_ref", None)
         if harness is not None and hasattr(harness, "close"):
             try:
@@ -178,18 +248,28 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
             *,
             session_id: Optional[str] = None,
         ) -> None:
+            accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
+            use_gzip = (
+                len(body) >= 512
+                and "gzip" in accept_enc
+                and not content_type.startswith("text/event-stream")
+            )
+            out = gzip.compress(body, compresslevel=4) if use_gzip else body
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(body)))
+                if use_gzip:
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Content-Length", str(len(out)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("MCP-Protocol-Version", SUPPORTED_PROTOCOL_VERSIONS[0])
                 if session_id:
                     self.send_header("Mcp-Session-Id", session_id)
                 self._send_mcp_cors_headers()
                 self.end_headers()
-                if body:
-                    self.wfile.write(body)
+                if out:
+                    self.wfile.write(out)
             except _CLIENT_DISCONNECT_ERRORS:
                 return
 

@@ -14,25 +14,38 @@
 
 from __future__ import annotations
 
+import gzip
+import http.client
 import json
 import math
+import socket
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from urllib.parse import urlencode, urlparse
 
-from agc_engine import RenewableControlSettings
-from agc_service import AGCRealtimeService, STRATEGY_PRESETS, _settings_to_dict
+if TYPE_CHECKING:
+    from agc_service import AGCRealtimeService
 
 MCP_SERVER_NAME = "qinling-agc-mcp"
-MCP_SERVER_VERSION = "2.1.0"
+MCP_SERVER_VERSION = "2.2.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
+
+# 底层求解器仅供前端拓扑调试使用的超大嵌套结构键（MCP 返回默认剥离，避免单次响应膨胀 26KB+）
+_HEAVY_METRICS_KEYS = frozenset(
+    {
+        "dcTransferGroups",
+        "optimizationIslands",
+        "hydrogenControl",
+        "directGridFormingDcGroups",
+        "directStorageDcGroups",
+        "acComponentDispatch",
+    }
+)
 
 # 风险等级与统一标注前缀映射
 RISK_META: Dict[str, Dict[str, Any]] = {
@@ -80,7 +93,44 @@ RISK_META: Dict[str, Dict[str, Any]] = {
 
 
 def _json_dumps(data: Any) -> str:
-    return json.dumps(data, ensure_ascii=False, default=str)
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _normalize_loopback_base_url(base_url: str) -> str:
+    """将 localhost 归一化为 127.0.0.1，避免 Windows 下代理连接撞 IPv6 2 秒超时。"""
+    raw = str(base_url or "http://127.0.0.1:8765").strip().rstrip("/")
+    parsed = urlparse(raw)
+    if (parsed.hostname or "").lower() == "localhost":
+        port_part = f":{parsed.port}" if parsed.port else ""
+        scheme = parsed.scheme or "http"
+        path_part = (parsed.path or "").rstrip("/")
+        return f"{scheme}://127.0.0.1{port_part}{path_part}"
+    return raw
+
+
+def _slim_strategy_metrics(metrics: Any) -> Any:
+    """剔除仅供底层拓扑调试的超重嵌套矩阵，保留全部标量与核心汇总指标（削减约 95% 体积）。"""
+    if not isinstance(metrics, Mapping):
+        return metrics
+    return {k: v for k, v in metrics.items() if k not in _HEAVY_METRICS_KEYS}
+
+
+def _slim_strategy_obj(strat: Any, *, include_internal_metrics: bool = False) -> Any:
+    if not isinstance(strat, Mapping):
+        return strat
+    out = dict(strat)
+    if not include_internal_metrics and "metrics" in out:
+        out["metrics"] = _slim_strategy_metrics(out.get("metrics"))
+    return out
+
+
+def _downsample_points(points: Sequence[Any], max_points: int) -> List[Any]:
+    n = len(points)
+    if n <= max_points or max_points < 2:
+        return list(points)
+    step = (n - 1) / float(max_points - 1)
+    idxs = [round(i * step) for i in range(max_points)]
+    return [points[i] for i in idxs]
 
 
 def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
@@ -168,13 +218,17 @@ class AGCBackendBridge:
         self._service: Optional[AGCRealtimeService] = service
         self._owns_service: bool = False
         self.mode = str(mode or "auto").strip().lower()
-        self.base_url = str(base_url or "http://127.0.0.1:8765").rstrip("/")
+        self.base_url = _normalize_loopback_base_url(base_url)
+        self._parsed_base = urlparse(self.base_url)
+        self._base_path = (self._parsed_base.path or "").rstrip("/")
         self._model_db = model_db
         self._scada_db = scada_db
         self._svg_path = svg_path
         self._agc_db = agc_db
         self.timeout_seconds = max(2.0, float(timeout_seconds))
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._http_local = threading.local()
+        self._open_conns: set[http.client.HTTPConnection] = set()
 
         if service is not None:
             self.resolved_mode = "inproc"
@@ -185,8 +239,99 @@ class AGCBackendBridge:
         else:
             self.resolved_mode = "auto"
 
-    def close(self) -> None:
+    def _close_thread_conn(self) -> None:
+        conn = getattr(self._http_local, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            with self._lock:
+                self._open_conns.discard(conn)
+            self._http_local.conn = None
+
+    def _get_thread_conn(self, timeout: Optional[float] = None) -> http.client.HTTPConnection:
+        conn = getattr(self._http_local, "conn", None)
+        t_val = float(timeout or self.timeout_seconds)
+        if conn is not None:
+            conn.timeout = t_val
+            return conn
+        host = self._parsed_base.hostname or "127.0.0.1"
+        is_https = (self._parsed_base.scheme or "http").lower() == "https"
+        port = self._parsed_base.port or (443 if is_https else 80)
+        cls = http.client.HTTPSConnection if is_https else http.client.HTTPConnection
+        conn = cls(host, port, timeout=t_val)
+        self._http_local.conn = conn
         with self._lock:
+            self._open_conns.add(conn)
+        return conn
+
+    def _http_request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Optional[Mapping[str, Any]] = None,
+        payload: Optional[Mapping[str, Any]] = None,
+        timeout: Optional[float] = None,
+    ) -> Any:
+        target = f"{self._base_path}{path}"
+        if params:
+            clean = {k: v for k, v in params.items() if v is not None and v != ""}
+            if clean:
+                target = f"{target}?{urlencode(clean)}"
+        body: Optional[bytes] = None
+        headers = {
+            "Accept": "application/json",
+            "Accept-Encoding": "gzip",
+            "Connection": "keep-alive",
+        }
+        if payload is not None:
+            body = json.dumps(dict(payload), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            conn = self._get_thread_conn(timeout=timeout)
+            try:
+                conn.request(method, target, body=body, headers=headers)
+                if conn.sock is not None:
+                    try:
+                        conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    except OSError:
+                        pass
+                resp = conn.getresponse()
+                raw = resp.read()
+                if (resp.getheader("Content-Encoding") or "").lower() == "gzip":
+                    raw = gzip.decompress(raw)
+                status = int(resp.status)
+                if status >= 400:
+                    body_text = raw.decode("utf-8", errors="ignore")
+                    try:
+                        parsed = json.loads(body_text)
+                        msg = parsed.get("error") or parsed.get("message") or body_text
+                    except Exception:
+                        msg = body_text or resp.reason
+                    raise ValueError(f"AGC 后端返回 HTTP {status}: {msg}")
+                return json.loads(raw.decode("utf-8"))
+            except ValueError:
+                raise
+            except Exception as exc:
+                self._close_thread_conn()
+                last_exc = exc
+                if attempt == 0:
+                    continue
+        raise RuntimeError(f"无法连接在线 AGC 服务 ({self.base_url}): {last_exc}") from last_exc
+
+    def close(self) -> None:
+        self._close_thread_conn()
+        with self._lock:
+            for c in list(self._open_conns):
+                try:
+                    c.close()
+                except Exception:
+                    pass
+            self._open_conns.clear()
             if self._owns_service and self._service is not None:
                 try:
                     self._service.close()
@@ -196,10 +341,8 @@ class AGCBackendBridge:
 
     def _probe_proxy(self) -> bool:
         try:
-            req = Request(f"{self.base_url}/api/health", method="GET")
-            with urlopen(req, timeout=1.5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                return bool(data.get("ok"))
+            data = self._http_request_json("GET", "/api/health", timeout=1.5)
+            return bool(isinstance(data, Mapping) and data.get("ok"))
         except Exception:
             return False
 
@@ -214,7 +357,9 @@ class AGCBackendBridge:
                     self.resolved_mode = "proxy"
                     return "proxy", None
                 self.resolved_mode = "embedded"
-            # 创建本地内嵌服务实例
+            # 延迟导入重型算法与服务依赖（proxy 模式启动零加载 numpy/scipy）
+            from agc_service import AGCRealtimeService as _SvcCls
+
             kwargs: Dict[str, Any] = {"start_background": False}
             if self._model_db is not None:
                 kwargs["model_db"] = self._model_db
@@ -224,53 +369,15 @@ class AGCBackendBridge:
                 kwargs["svg_path"] = self._svg_path
             if self._agc_db is not None:
                 kwargs["agc_db"] = self._agc_db
-            self._service = AGCRealtimeService(**kwargs)
+            self._service = _SvcCls(**kwargs)
             self._owns_service = True
             return "embedded", self._service
 
     def _http_get(self, path: str, params: Optional[Mapping[str, Any]] = None) -> Any:
-        url = f"{self.base_url}{path}"
-        if params:
-            clean = {k: v for k, v in params.items() if v is not None and v != ""}
-            if clean:
-                url = f"{url}?{urlencode(clean)}"
-        req = Request(url, headers={"Accept": "application/json"}, method="GET")
-        try:
-            with urlopen(req, timeout=self.timeout_seconds) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except HTTPError as exc:
-            body_text = exc.read().decode("utf-8", errors="ignore")
-            try:
-                parsed = json.loads(body_text)
-                msg = parsed.get("error") or parsed.get("message") or body_text
-            except Exception:
-                msg = body_text or str(exc)
-            raise ValueError(f"AGC 后端返回 HTTP {exc.code}: {msg}") from exc
-        except URLError as exc:
-            raise RuntimeError(f"无法连接在线 AGC 服务 ({self.base_url}): {exc}") from exc
+        return self._http_request_json("GET", path, params=params)
 
     def _http_post(self, path: str, payload: Optional[Mapping[str, Any]] = None) -> Any:
-        url = f"{self.base_url}{path}"
-        raw = json.dumps(dict(payload or {}), ensure_ascii=False).encode("utf-8")
-        req = Request(
-            url,
-            data=raw,
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
-            method="POST",
-        )
-        try:
-            with urlopen(req, timeout=self.timeout_seconds) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except HTTPError as exc:
-            body_text = exc.read().decode("utf-8", errors="ignore")
-            try:
-                parsed = json.loads(body_text)
-                msg = parsed.get("error") or parsed.get("message") or body_text
-            except Exception:
-                msg = body_text or str(exc)
-            raise ValueError(f"AGC 后端返回 HTTP {exc.code}: {msg}") from exc
-        except URLError as exc:
-            raise RuntimeError(f"无法连接在线 AGC 服务 ({self.base_url}): {exc}") from exc
+        return self._http_request_json("POST", path, payload=dict(payload or {}))
 
     # ---- 统一业务方法（自动路由至进程内服务或在线 HTTP 代理） ----
 
@@ -416,9 +523,12 @@ class AGCBackendBridge:
         mode, _svc = self._ensure_backend()
         if mode == "proxy":
             return self._http_get("/api/agc/presets")
-        def_d = _settings_to_dict(RenewableControlSettings())
+        from agc_engine import RenewableControlSettings as _SettingsCls
+        from agc_service import STRATEGY_PRESETS as _PRESETS, _settings_to_dict as _to_dict
+
+        def_d = _to_dict(_SettingsCls())
         return {
-            "presets": STRATEGY_PRESETS,
+            "presets": _PRESETS,
             "default_derating": {
                 "storage_charge_derating_curve": def_d.get("storage_charge_derating_curve", []),
                 "storage_discharge_derating_curve": def_d.get("storage_discharge_derating_curve", []),
@@ -1009,6 +1119,7 @@ class AGCMcpServer:
         def _h_snapshot(args: Dict[str, Any]) -> Dict[str, Any]:
             include_devices = bool(args.get("include_devices", False))
             include_measurements = bool(args.get("include_measurements", False))
+            include_internal = bool(args.get("include_internal_metrics", False))
             lite = not (include_devices or include_measurements)
             snap = b.get_snapshot(include_static=include_devices, lite=lite)
             out: Dict[str, Any] = {
@@ -1029,10 +1140,17 @@ class AGCMcpServer:
                     "data_quality": latest.get("data_quality"),
                     "changed_count": latest.get("changed_count"),
                     "summary_text": latest.get("summary_text"),
-                    "metrics": latest.get("metrics"),
+                    "metrics": (
+                        latest.get("metrics")
+                        if include_internal
+                        else _slim_strategy_metrics(latest.get("metrics"))
+                    ),
                 }
             if include_devices:
-                out["devices"] = snap.get("devices", [])
+                out["devices"] = [
+                    {k: v for k, v in d.items() if k != "raw"} if isinstance(d, Mapping) else d
+                    for d in (snap.get("devices") or [])
+                ]
             if include_measurements:
                 out["measurements_scada"] = (snap.get("measurements") or {}).get("scada", [])
             return out
@@ -1048,6 +1166,7 @@ class AGCMcpServer:
                 "properties": {
                     "include_devices": {"type": "boolean", "default": False, "description": "是否附带全站设备列表"},
                     "include_measurements": {"type": "boolean", "default": False, "description": "是否附带全量 SCADA 遥测点"},
+                    "include_internal_metrics": {"type": "boolean", "default": False, "description": "是否展开底层拓扑求解调试矩阵"},
                 },
                 "additionalProperties": False,
             },
@@ -1059,6 +1178,7 @@ class AGCMcpServer:
             devs = list(data.get("devices") or [])
             dev_type = str(args.get("dev_type") or "").strip()
             keyword = str(args.get("keyword") or "").strip().lower()
+            include_raw = bool(args.get("include_raw", False))
             limit = _clamp_int(args.get("limit"), 100, 1, 500)
             if dev_type:
                 devs = [d for d in devs if str(d.get("dev_type") or "") == dev_type]
@@ -1070,10 +1190,16 @@ class AGCMcpServer:
                     or keyword in str(d.get("dev_type") or "").lower()
                     or keyword in str(d.get("device_kind") or "").lower()
                 ]
+            sliced = devs[:limit]
+            if not include_raw:
+                sliced = [
+                    {k: v for k, v in d.items() if k != "raw"} if isinstance(d, Mapping) else d
+                    for d in sliced
+                ]
             return {
                 "model": data.get("model"),
                 "total_matched": len(devs),
-                "items": devs[:limit],
+                "items": sliced,
             }
 
         self.register_tool(
@@ -1087,6 +1213,7 @@ class AGCMcpServer:
                 "properties": {
                     "dev_type": {"type": "string", "description": "设备模型表名过滤，留空查全部"},
                     "keyword": {"type": "string", "description": "设备名称或类别关键字"},
+                    "include_raw": {"type": "boolean", "default": False, "description": "是否附带原始模型库整行字段"},
                     "limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500},
                 },
                 "additionalProperties": False,
@@ -1173,14 +1300,15 @@ class AGCMcpServer:
         )
 
         def _h_agc_status(args: Dict[str, Any]) -> Dict[str, Any]:
-            ctrl = b.get_agc_control()
+            ctrl = dict(b.get_agc_control() or {})
             only_changed = bool(args.get("only_changed_rows", False))
-            if only_changed and isinstance(ctrl.get("latest"), dict):
-                latest_copy = dict(ctrl["latest"])
-                latest_copy["command_rows"] = [
-                    r for r in (latest_copy.get("command_rows") or []) if r.get("changed")
-                ]
-                ctrl = dict(ctrl)
+            include_internal = bool(args.get("include_internal_metrics", False))
+            if isinstance(ctrl.get("latest"), Mapping):
+                latest_copy = _slim_strategy_obj(ctrl["latest"], include_internal_metrics=include_internal)
+                if only_changed:
+                    latest_copy["command_rows"] = [
+                        r for r in (latest_copy.get("command_rows") or []) if r.get("changed")
+                    ]
                 ctrl["latest"] = latest_copy
             return ctrl
 
@@ -1194,11 +1322,21 @@ class AGCMcpServer:
                 "type": "object",
                 "properties": {
                     "only_changed_rows": {"type": "boolean", "default": False, "description": "策略表仅返回本拍有变动的设备行"},
+                    "include_internal_metrics": {"type": "boolean", "default": False, "description": "是否展开底层拓扑求解调试矩阵"},
                 },
                 "additionalProperties": False,
             },
             handler=_h_agc_status,
         )
+
+        def _h_strategy_cycle(args: Dict[str, Any]) -> Dict[str, Any]:
+            res = dict(
+                b.get_strategy_cycle(int(args["cycle"]) if args.get("cycle") is not None else None) or {}
+            )
+            include_internal = bool(args.get("include_internal_metrics", False))
+            if isinstance(res.get("strategy"), Mapping):
+                res["strategy"] = _slim_strategy_obj(res["strategy"], include_internal_metrics=include_internal)
+            return res
 
         self.register_tool(
             module="monitor",
@@ -1210,12 +1348,11 @@ class AGCMcpServer:
                 "type": "object",
                 "properties": {
                     "cycle": {"type": "integer", "minimum": 1, "description": "目标历史周期号，留空查最新周期"},
+                    "include_internal_metrics": {"type": "boolean", "default": False, "description": "是否展开底层拓扑求解调试矩阵"},
                 },
                 "additionalProperties": False,
             },
-            handler=lambda args: b.get_strategy_cycle(
-                int(args["cycle"]) if args.get("cycle") is not None else None
-            ),
+            handler=_h_strategy_cycle,
         )
 
         self.register_tool(
@@ -1240,6 +1377,24 @@ class AGCMcpServer:
             ),
         )
 
+        def _h_device_tracking(args: Dict[str, Any]) -> Dict[str, Any]:
+            res = dict(
+                b.get_device_tracking(
+                    dev_type=str(args["dev_type"]),
+                    dev_name=str(args["dev_name"]),
+                    set_type=str(args.get("set_type") or "p_set"),
+                    window_minutes=_clamp_int(args.get("window_minutes"), 60, 1, 43200),
+                    limit=_clamp_int(args.get("limit"), 300, 10, 1000),
+                )
+                or {}
+            )
+            max_pts = _clamp_int(args.get("max_points"), 60, 10, 600)
+            pts = res.get("points")
+            if isinstance(pts, list) and len(pts) > max_pts:
+                res["total_points"] = len(pts)
+                res["points"] = _downsample_points(pts, max_pts)
+            return res
+
         self.register_tool(
             module="monitor",
             action="get_device_tracking",
@@ -1255,16 +1410,11 @@ class AGCMcpServer:
                     "set_type": {"type": "string", "default": "p_set", "description": "控制变量名，如 p_set / p_ac_set"},
                     "window_minutes": {"type": "integer", "default": 60, "minimum": 1, "maximum": 43200},
                     "limit": {"type": "integer", "default": 300, "minimum": 10, "maximum": 1000},
+                    "max_points": {"type": "integer", "default": 60, "minimum": 10, "maximum": 600, "description": "返回曲线最大采样点数（保留全量统计 stats）"},
                 },
                 "additionalProperties": False,
             },
-            handler=lambda args: b.get_device_tracking(
-                dev_type=str(args["dev_type"]),
-                dev_name=str(args["dev_name"]),
-                set_type=str(args.get("set_type") or "p_set"),
-                window_minutes=_clamp_int(args.get("window_minutes"), 60, 1, 43200),
-                limit=_clamp_int(args.get("limit"), 300, 10, 1000),
-            ),
+            handler=_h_device_tracking,
         )
 
         # ==============================================================
@@ -1280,6 +1430,20 @@ class AGCMcpServer:
             input_schema={"type": "object", "properties": {}, "additionalProperties": False},
             handler=lambda _args: b.get_presets(),
         )
+
+        def _h_preview_strategy(args: Dict[str, Any]) -> Dict[str, Any]:
+            res = dict(
+                b.preview_strategy(
+                    override_settings=args.get("settings"),
+                    preset=args.get("preset"),
+                    override_device_configs=args.get("device_configs"),
+                )
+                or {}
+            )
+            include_internal = bool(args.get("include_internal_metrics", False))
+            if isinstance(res.get("preview"), Mapping):
+                res["preview"] = _slim_strategy_obj(res["preview"], include_internal_metrics=include_internal)
+            return res
 
         self.register_tool(
             module="sim",
@@ -1297,14 +1461,11 @@ class AGCMcpServer:
                     },
                     "settings": {"type": "object", "description": "可选临时覆盖的控制参数键值对（如 step_coefficient, soc_min 等）"},
                     "device_configs": {"type": "object", "description": "可选临时覆盖的设备配置映射"},
+                    "include_internal_metrics": {"type": "boolean", "default": False, "description": "是否展开底层拓扑求解调试矩阵"},
                 },
                 "additionalProperties": False,
             },
-            handler=lambda args: b.preview_strategy(
-                override_settings=args.get("settings"),
-                preset=args.get("preset"),
-                override_device_configs=args.get("device_configs"),
-            ),
+            handler=_h_preview_strategy,
         )
 
         self.register_tool(
@@ -1837,6 +1998,34 @@ class AGCMcpServer:
         # 6. sys 模块：运行/控制日志、系统参数与历史留存维护
         # ==============================================================
 
+        def _h_query_logs(args: Dict[str, Any]) -> Dict[str, Any]:
+            res = dict(
+                b.query_logs(
+                    log_scope=str(args.get("log_scope") or "control"),
+                    page=_clamp_int(args.get("page"), 1, 1, 10000),
+                    page_size=_clamp_int(args.get("page_size"), 20, 1, 200),
+                    level=str(args.get("level") or "all"),
+                    log_type=str(args.get("log_type") or "all"),
+                    only_alert=bool(args.get("only_alert", False)),
+                    keyword=str(args.get("keyword") or ""),
+                )
+                or {}
+            )
+            full_detail = bool(args.get("full_detail", False))
+            if not full_detail and isinstance(res.get("items"), list):
+                slim_items = []
+                for it in res["items"]:
+                    if isinstance(it, Mapping):
+                        row = dict(it)
+                        det = row.get("detail")
+                        if isinstance(det, str) and len(det) > 360:
+                            row["detail"] = det[:360] + "...(truncated)"
+                        slim_items.append(row)
+                    else:
+                        slim_items.append(it)
+                res["items"] = slim_items
+            return res
+
         self.register_tool(
             module="sys",
             action="query_logs",
@@ -1853,18 +2042,11 @@ class AGCMcpServer:
                     "log_type": {"type": "string", "default": "all"},
                     "only_alert": {"type": "boolean", "default": False, "description": "runtime 日志仅看 warn/error 告警"},
                     "keyword": {"type": "string", "default": ""},
+                    "full_detail": {"type": "boolean", "default": False, "description": "是否返回未截断的长日志 detail 全文"},
                 },
                 "additionalProperties": False,
             },
-            handler=lambda args: b.query_logs(
-                log_scope=str(args.get("log_scope") or "control"),
-                page=_clamp_int(args.get("page"), 1, 1, 10000),
-                page_size=_clamp_int(args.get("page_size"), 20, 1, 200),
-                level=str(args.get("level") or "all"),
-                log_type=str(args.get("log_type") or "all"),
-                only_alert=bool(args.get("only_alert", False)),
-                keyword=str(args.get("keyword") or ""),
-            ),
+            handler=_h_query_logs,
         )
 
         def _h_runtime_settings(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1949,7 +2131,7 @@ class AGCMcpServer:
                 name="最新 AGC 控制策略与评价",
                 description="最新一拍策略目标表、五维综合评价、弃电归因与孤岛诊断。",
                 mime_type="application/json",
-                reader=b.get_agc_control,
+                reader=lambda: self._tools[self.format_tool_name("monitor", "get_agc_status")].handler({}),
             ),
             McpResourceSpec(
                 uri="agc://device-configs",

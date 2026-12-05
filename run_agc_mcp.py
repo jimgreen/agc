@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import sys
@@ -25,7 +26,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agc_mcp import AGCBackendBridge, AGCMcpServer, SUPPORTED_PROTOCOL_VERSIONS
-from web.agc_server import ExclusiveThreadingHTTPServer
 
 
 def _load_startup_defaults() -> dict[str, Any]:
@@ -43,7 +43,9 @@ def _create_standalone_http_server(
     *,
     host: str,
     port: int,
-) -> ExclusiveThreadingHTTPServer:
+):
+    from web.agc_server import ExclusiveThreadingHTTPServer
+
     mcp_paths = {"/mcp", "/api/mcp"}
 
     class StandaloneMcpHandler(BaseHTTPRequestHandler):
@@ -69,17 +71,27 @@ def _create_standalone_http_server(
             *,
             session_id: Optional[str] = None,
         ) -> None:
+            accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
+            use_gzip = (
+                len(body) >= 512
+                and "gzip" in accept_enc
+                and not content_type.startswith("text/event-stream")
+            )
+            out = gzip.compress(body, compresslevel=4) if use_gzip else body
             self.send_response(status)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(out)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("MCP-Protocol-Version", SUPPORTED_PROTOCOL_VERSIONS[0])
             if session_id:
                 self.send_header("Mcp-Session-Id", session_id)
             self._send_cors()
             self.end_headers()
-            if body:
-                self.wfile.write(body)
+            if out:
+                self.wfile.write(out)
 
         def do_OPTIONS(self) -> None:  # noqa: N802
             self.send_response(HTTPStatus.NO_CONTENT)

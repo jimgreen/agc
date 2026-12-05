@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import math
 import threading
 import time
@@ -1999,6 +2000,32 @@ class AGCRealtimeService:
         active_settings = cur_settings.updated(dict(custom_settings)) if custom_settings else cur_settings
         active_settings.validate()
 
+        sampled_ts = str((snapshot.get("measurement_clock") or {}).get("timestamp") or "")
+        dev_cfg_sig = hash(
+            tuple(
+                sorted(
+                    (
+                        str(k),
+                        str(v.get("control_state") if isinstance(v, Mapping) else getattr(v, "control_state", "")),
+                        str(v.get("p_min") if isinstance(v, Mapping) else getattr(v, "p_min", "")),
+                        str(v.get("p_max") if isinstance(v, Mapping) else getattr(v, "p_max", "")),
+                    )
+                    for k, v in device_configs_map.items()
+                )
+            )
+        )
+        cache_key = (
+            sampled_ts,
+            json.dumps(_settings_to_dict(active_settings), sort_keys=True, ensure_ascii=False),
+            json.dumps(env_ov, sort_keys=True, ensure_ascii=False),
+            len(device_configs_map),
+            dev_cfg_sig,
+        )
+        now_mono = time.monotonic()
+        cached_cmp = getattr(self, "_compare_cache", None)
+        if cached_cmp is not None and cached_cmp[0] == cache_key and (now_mono - cached_cmp[1]) < 2.0:
+            return copy.deepcopy(cached_cmp[2])
+
         scenario_defs: List[Tuple[str, str, RenewableControlSettings]] = [
             ("current", custom_settings and "custom" or cur_preset, active_settings),
             ("standard", "standard", RenewableControlSettings().updated(STRATEGY_PRESETS["standard"])),
@@ -2018,18 +2045,24 @@ class AGCRealtimeService:
         dev_rows_acc: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
         dev_order: List[Tuple[str, str, str]] = []
         ref_eval: Optional[Dict[str, Any]] = None
+        solved_by_sig: Dict[str, Dict[str, Any]] = {}
 
         for sc_key, sc_preset, sc_settings in scenario_defs:
-            plan_snap = self._inject_realtime_step_horizon(snapshot, sc_settings)
-            plan = calculate_renewable_control_plan(
-                plan_snap,
-                sc_settings,
-                data_source="remote",
-                snapshot_age_seconds=age_seconds,
-                topology_static_context=topo_ctx,
-                runtime_memory=copy.deepcopy(base_mem),
-                device_configs=device_configs_map,
-            )
+            sc_sig = json.dumps(_settings_to_dict(sc_settings), sort_keys=True, ensure_ascii=False)
+            if sc_sig in solved_by_sig:
+                plan = solved_by_sig[sc_sig]
+            else:
+                plan_snap = self._inject_realtime_step_horizon(snapshot, sc_settings)
+                plan = calculate_renewable_control_plan(
+                    plan_snap,
+                    sc_settings,
+                    data_source="remote",
+                    snapshot_age_seconds=age_seconds,
+                    topology_static_context=topo_ctx,
+                    runtime_memory=copy.deepcopy(base_mem),
+                    device_configs=device_configs_map,
+                )
+                solved_by_sig[sc_sig] = plan
             perf_phases = ((plan.get("performanceDiagnostics") or {}).get("phasesMs"))
             if isinstance(perf_phases, Mapping) and isinstance(plan.get("metrics"), dict):
                 plan["metrics"]["performancePhasesMs"] = dict(perf_phases)
@@ -2130,13 +2163,15 @@ class AGCRealtimeService:
             matrix_rows.append(entry)
         matrix_rows.sort(key=lambda r: (-float(r["spread_kw"]), r["category"], r["dev_name"]))
 
-        return {
+        result_payload = {
             "ok": True,
-            "sampled_at": str((snapshot.get("measurement_clock") or {}).get("timestamp") or _now_iso()),
+            "sampled_at": sampled_ts or _now_iso(),
             "antarctic_coupling": coupling,
             "scenarios": scenarios_out,
             "device_matrix": matrix_rows,
         }
+        self._compare_cache = (cache_key, time.monotonic(), copy.deepcopy(result_payload))
+        return result_payload
 
     def _extract_island_diagnostics(self, strategy: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
         """提取拓扑孤岛优化与功率平衡诊断摘要，供人机状态灯展示。"""

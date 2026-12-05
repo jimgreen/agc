@@ -147,6 +147,15 @@ class AGCRealtimeStore:
     def __init__(self, path: str | Path = DEFAULT_AGC_DB) -> None:
         self.lock = threading.RLock()
         self.path, self.conn = open_realtime_database(Path(path))
+        # 补充高频查询联合索引（仅索引，不改变既有 9 张表结构），消除大库全表 SCAN
+        try:
+            with self.lock:
+                self.conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_agc_cmd_records_kind_id ON agc_command_records(kind, id DESC)"
+                )
+                self.conn.commit()
+        except sqlite3.Error:
+            pass
         self._known_log_types: set[str] = {
             "agc_control",
             "backend",
@@ -1225,15 +1234,17 @@ class AGCRealtimeStore:
             time.time() - max(1, int(window_minutes)) * 60
         ).isoformat(timespec="seconds")
         with self.lock:
-            rows = self.conn.execute(
-                """SELECT cycle, recorded_at, set_type, current_kw, target_kw,
-                          delta_kw, changed, dispatch_status, status_label
-                   FROM agc_strategy_commands
-                   WHERE dev_type=? AND dev_name=? AND recorded_at >= ?
-                   ORDER BY cycle DESC LIMIT ?""",
-                (dev_type, dev_name, cutoff_iso, lim),
-            ).fetchall()
-            if not rows:
+            # 先 O(1) 探测该设备最新一拍时间，避免近期无新周期时触发全历史随机回表扫描
+            latest_row = self.conn.execute(
+                """SELECT recorded_at FROM agc_strategy_commands
+                   WHERE dev_type=? AND dev_name=?
+                   ORDER BY cycle DESC LIMIT 1""",
+                (dev_type, dev_name),
+            ).fetchone()
+            if latest_row is None:
+                return []
+            latest_ts = str(latest_row["recorded_at"] or "")
+            if latest_ts < cutoff_iso:
                 rows = self.conn.execute(
                     """SELECT cycle, recorded_at, set_type, current_kw, target_kw,
                               delta_kw, changed, dispatch_status, status_label
@@ -1242,6 +1253,23 @@ class AGCRealtimeStore:
                        ORDER BY cycle DESC LIMIT ?""",
                     (dev_type, dev_name, min(lim, 200)),
                 ).fetchall()
+            else:
+                # cycle 与 recorded_at 单调同向：按索引取前 lim 行，超出时间窗立即截断
+                cand_rows = self.conn.execute(
+                    """SELECT cycle, recorded_at, set_type, current_kw, target_kw,
+                              delta_kw, changed, dispatch_status, status_label
+                       FROM agc_strategy_commands
+                       WHERE dev_type=? AND dev_name=?
+                       ORDER BY cycle DESC LIMIT ?""",
+                    (dev_type, dev_name, lim),
+                ).fetchall()
+                rows = []
+                for r in cand_rows:
+                    if str(r["recorded_at"] or "") < cutoff_iso:
+                        break
+                    rows.append(r)
+                if not rows:
+                    rows = list(cand_rows[: min(lim, 200)])
         return [dict(r) for r in reversed(rows)]
 
     def prune_historical_data(
