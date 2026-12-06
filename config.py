@@ -1,28 +1,183 @@
-"""AGC 全局运行配置模块（workspace 与 scene）。
+"""全平台统一格式运行配置模块（workspace + runtime + scene + host + port/ports）· AGC。
 
-使用约定：
-1. 各入口程序与数据/服务层默认直接从本模块读取 ``WORKSPACE`` 与 ``SCENE``，不在业务代码中写死路径；
-2. 当命令行参数或函数调用显式指定 ``workspace`` / ``scene`` 时，优先使用显式指定值；
-   未指定（``None``）时才回退至本模块配置值。
+结构约定：
+1. 【公共标准段】与全平台各模块格式完全一致，管理 ``WORKSPACE``、``RUNTIME``、``SCENE``、
+   ``HOST``、``PORT`` 与多服务 ``PORTS``（``web`` / ``mcp``）；
+2. 【模块专有扩展段】保留 AGC 既有的 ``ScenePaths``、``resolve_workspace_root()``、
+   ``resolve_scene_paths()``、``add_workspace_scene_args()`` 及多段 ``scene="realtime/qinling"`` 兼容。
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Optional
+from typing import Callable, Mapping, Optional
 
-# AGC 模块仓库根目录
+# ==================== 1. 公共基础配置（各模块仅修改以下默认值） ====================
+MODULE_NAME: str = "agc"
+ENV_PREFIX: str = "AGC"
+
+# 本模块仓库根目录（用于解析相对路径形式的 WORKSPACE）
 PROJECT_ROOT: Path = Path(__file__).resolve().parent
 
-# 默认工作区根目录：支持绝对路径，或相对于 PROJECT_ROOT 的相对路径
+# 默认工作区根目录（支持绝对路径，或相对于 PROJECT_ROOT 的相对路径）
 WORKSPACE: str = "../workspace"
 
-# 默认场景子路径（相对于 WORKSPACE，例如 "realtime/qinling"、"simulation/qinling"；
-# 留空 "" 表示直接使用 WORKSPACE 根目录）
-SCENE: str = "realtime/qinling"
+# 默认运行态名称（如 "realtime" / "simulation"；留空 "" 表示跳过该层）
+RUNTIME: str = "realtime"
+
+# 默认场景名称（如 "qinling"；留空 "" 表示跳过该层）
+SCENE: str = "qinling"
+
+# 默认服务监听地址与多服务端口映射（web / mcp）
+HOST: str = "127.0.0.1"
+PORT: int = 8765
+PORTS: dict[str, int] = {
+    "web": 8765,
+    "mcp": 8766,
+}
+
+
+# ==================== 2. 公共标准配置核心（跨模块格式完全一致） ====================
+def normalize_subpath(value: str | os.PathLike[str] | None, *, field_name: str = "subpath") -> str:
+    """规范化并校验相对子路径（runtime / scene），禁止绝对路径与向上穿越（..）。"""
+    if value is None:
+        return ""
+    raw = os.fspath(value).strip()
+    if not raw or raw in (".", "./", ".\\"):
+        return ""
+    if PureWindowsPath(raw).is_absolute() or PurePosixPath(raw).is_absolute() or raw.startswith(("/", "\\")):
+        raise ValueError(f"{field_name} 必须是相对子路径，不能使用绝对路径：{raw!r}")
+    parts: list[str] = []
+    for part in raw.replace("\\", "/").split("/"):
+        if not part or part == ".":
+            continue
+        if part == "..":
+            raise ValueError(f"{field_name} 不能包含向上穿越路径 '..'：{raw!r}")
+        parts.append(part)
+    return "/".join(parts)
+
+
+def normalize_host(value: str | None, *, default: str = HOST) -> str:
+    if value is None:
+        return str(default).strip() or "127.0.0.1"
+    text = str(value).strip()
+    return text if text else (str(default).strip() or "127.0.0.1")
+
+
+def normalize_port(value: int | str | None, *, default: int = PORT) -> int:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        port = int(default)
+    elif isinstance(value, bool):
+        raise ValueError(f"port 必须为 1..65535 的整数，不能为布尔值：{value!r}")
+    else:
+        try:
+            port = int(str(value).strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"port 必须为 1..65535 的整数：{value!r}") from exc
+    if not (1 <= port <= 65535):
+        raise ValueError(f"port 超出合法范围（1..65535）：{port}")
+    return port
+
+
+def _normalize_service_key(service: str) -> str:
+    key = str(service).strip().lower()
+    if not key:
+        raise ValueError("service 标识不能为空")
+    return key
+
+
+def _service_env_token(service: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "_", _normalize_service_key(service)).strip("_").upper()
+
+
+def _resolve_workspace_path(
+    value: str | os.PathLike[str],
+    *,
+    base_dir: Path | None = None,
+) -> Path:
+    path = Path(os.fspath(value)).expanduser()
+    if not path.is_absolute():
+        anchor = base_dir.resolve() if base_dir is not None else PROJECT_ROOT
+        path = anchor / path
+    return Path(os.path.abspath(path))
+
+
+@dataclass(frozen=True)
+class BaseRuntimeConfig:
+    """全平台统一运行配置基类（workspace / runtime / scene / host / port + 多服务 ports）。"""
+
+    workspace: Path
+    runtime: str
+    scene: str
+    host: str
+    port: int
+    ports: tuple[tuple[str, int], ...] = ()
+    overridden: bool = False
+    path_overridden: bool = False
+
+    @property
+    def ports_dict(self) -> dict[str, int]:
+        return dict(self.ports)
+
+    def get_port(self, service: str | None = None) -> int:
+        if service is None or not str(service).strip():
+            return self.port
+        key = _normalize_service_key(service)
+        return self.ports_dict.get(key, self.port)
+
+    @property
+    def runtime_dir(self) -> Path:
+        return self.workspace / self.runtime if self.runtime else self.workspace
+
+    @property
+    def scene_dir(self) -> Path:
+        base = self.runtime_dir
+        target = Path(os.path.abspath(base / self.scene)) if self.scene else base
+        try:
+            target.relative_to(self.workspace)
+        except ValueError as exc:
+            raise ValueError(f"scene 路径不能超出 workspace 根目录：{self.scene!r}") from exc
+        return target
+
+    @property
+    def sqldb_dir(self) -> Path:
+        return self.scene_dir / "sqldb"
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "module": MODULE_NAME,
+            "workspace": str(self.workspace),
+            "runtime": self.runtime,
+            "scene": self.scene,
+            "host": self.host,
+            "port": self.port,
+            "ports": self.ports_dict,
+            "scene_dir": str(self.scene_dir),
+            "sqldb_dir": str(self.sqldb_dir),
+        }
+
+
+# ==================== 3. 模块专有配置与路径扩展区（AGC 专有路径与模型发现） ====================
+@dataclass(frozen=True)
+class RuntimeConfig(BaseRuntimeConfig):
+    """AGC 模块运行配置：扩展 AGC 场景核心文件路径属性。"""
+
+    @property
+    def model_db_path(self) -> Path:
+        return self.sqldb_dir / "model" / "devices.db"
+
+    @property
+    def scada_db_path(self) -> Path:
+        return self.sqldb_dir / "scada" / "scdfe_d.db"
+
+    @property
+    def agc_db_path(self) -> Path:
+        return self.sqldb_dir / "agc" / "agc.db"
 
 
 @dataclass(frozen=True)
@@ -41,65 +196,49 @@ class ScenePaths:
 
 def normalize_scene(value: str | os.PathLike[str] | None) -> str:
     """规范化并校验场景相对路径，禁止绝对路径与向上穿越（..）。"""
-    if value is None:
-        return ""
-    raw = os.fspath(value).strip()
-    if not raw or raw in (".", "./", ".\\"):
-        return ""
-    if PureWindowsPath(raw).is_absolute() or PurePosixPath(raw).is_absolute() or raw.startswith(("/", "\\")):
-        raise ValueError(f"scene 必须是相对于 workspace 的子路径，不能使用绝对路径：{raw!r}")
-    parts: list[str] = []
-    for part in raw.replace("\\", "/").split("/"):
-        if not part or part == ".":
-            continue
-        if part == "..":
-            raise ValueError(f"scene 不能包含向上穿越路径 '..'：{raw!r}")
-        parts.append(part)
-    return "/".join(parts)
-
-
-def get_workspace(
-    workspace: str | os.PathLike[str] | None = None,
-    *,
-    root: str | os.PathLike[str] | None = None,
-) -> Path:
-    """获取生效的 workspace 根目录（显式参数优先，否则取 config.WORKSPACE）。"""
-    base = Path(root).resolve() if root is not None else PROJECT_ROOT
-    selected: str | os.PathLike[str]
-    if workspace is None or (isinstance(workspace, str) and not workspace.strip()):
-        selected = WORKSPACE
-    else:
-        selected = workspace
-    candidate = Path(selected)
-    if not candidate.is_absolute():
-        candidate = base / candidate
-    return Path(os.path.abspath(candidate))
-
-
-def get_scene(scene: str | os.PathLike[str] | None = None) -> str:
-    """获取生效的场景路径（显式 scene 参数优先，否则取 config.SCENE）。"""
-    if scene is not None:
-        return normalize_scene(scene)
-    return normalize_scene(SCENE)
+    return normalize_subpath(value, field_name="scene")
 
 
 def resolve_workspace_root(
     workspace: str | os.PathLike[str] | None = None,
     scene: str | os.PathLike[str] | None = None,
     *,
+    runtime: str | os.PathLike[str] | None = None,
     root: str | os.PathLike[str] | None = None,
 ) -> tuple[Path, str]:
-    """解析最终生效的场景根目录路径与规范化场景名称：``(scene_root, active_scene)``。"""
+    """解析最终生效的场景根目录路径与规范化场景路径：``(scene_root, active_scene)``。
+
+    同时兼容三段式（``runtime="realtime", scene="qinling"``）与旧两段式多级场景
+    （``scene="simulation/qinling"`` 或显式 ``scene=""`` 直连工作区根）。
+    """
     workspace_root = get_workspace(workspace, root=root)
-    active_scene = get_scene(scene)
-    if not active_scene:
+    if runtime is not None:
+        rt_norm = normalize_subpath(runtime, field_name="runtime")
+        sc_norm = normalize_scene(scene) if scene is not None else normalize_scene(SCENE)
+        combined = "/".join(part for part in (rt_norm, sc_norm) if part)
+    elif scene is not None:
+        sc_norm = normalize_scene(scene)
+        if not sc_norm or "/" in sc_norm:
+            combined = sc_norm
+        else:
+            rt_norm = normalize_subpath(RUNTIME, field_name="runtime")
+            combined = "/".join(part for part in (rt_norm, sc_norm) if part)
+    else:
+        rt_norm = normalize_subpath(RUNTIME, field_name="runtime")
+        sc_norm = normalize_scene(SCENE)
+        if "/" in sc_norm or not rt_norm:
+            combined = sc_norm
+        else:
+            combined = "/".join(part for part in (rt_norm, sc_norm) if part)
+
+    if not combined:
         return workspace_root, ""
-    effective = Path(os.path.abspath(workspace_root / active_scene))
+    effective = Path(os.path.abspath(workspace_root / combined))
     try:
         effective.relative_to(workspace_root)
     except ValueError as error:
-        raise ValueError(f"scene 路径不能超出 workspace 根目录：{active_scene!r}") from error
-    return effective, active_scene
+        raise ValueError(f"scene 路径不能超出 workspace 根目录：{combined!r}") from error
+    return effective, combined
 
 
 def _discover_scene_model_paths(scene_root: Path, active_scene: str) -> tuple[Path, Path]:
@@ -138,6 +277,7 @@ def resolve_scene_paths(
     workspace: str | os.PathLike[str] | None = None,
     scene: str | os.PathLike[str] | None = None,
     *,
+    runtime: str | os.PathLike[str] | None = None,
     root: str | os.PathLike[str] | None = None,
     model_db: Optional[str | os.PathLike[str]] = None,
     scada_db: Optional[str | os.PathLike[str]] = None,
@@ -145,32 +285,29 @@ def resolve_scene_paths(
     agc_db: Optional[str | os.PathLike[str]] = None,
     use_env: bool = True,
 ) -> ScenePaths:
-    """统一解析生效场景及各核心文件路径。
-
-    优先级：
-    1. 显式传入的单文件路径参数（``model_db`` / ``scada_db`` / ``svg_path`` / ``agc_db``）；
-    2. 显式传入的 ``workspace`` / ``scene`` 参数（未指定项自动回退 ``config.py`` 配置）；
-    3. 仅当未显式指定 ``workspace`` 与 ``scene`` 且 ``use_env=True`` 时，兼容 ``AGC_*`` 环境变量；
-    4. 本模块 ``WORKSPACE`` 与 ``SCENE`` 配置值。
-    """
+    """统一解析生效场景及各核心文件路径。"""
     explicit_ws = workspace is not None and (not isinstance(workspace, str) or bool(workspace.strip()))
+    explicit_rt = runtime is not None
     explicit_scene = scene is not None
 
     eff_ws_arg: str | os.PathLike[str] | None = workspace if explicit_ws else None
+    eff_rt_arg: str | os.PathLike[str] | None = runtime if explicit_rt else None
     eff_scene_arg: str | os.PathLike[str] | None = scene if explicit_scene else None
 
     if use_env and not explicit_ws:
         env_ws = os.environ.get("AGC_WORKSPACE", "").strip()
         if env_ws:
             eff_ws_arg = env_ws
+    if use_env and not explicit_rt and "AGC_RUNTIME" in os.environ:
+        eff_rt_arg = os.environ.get("AGC_RUNTIME")
     if use_env and not explicit_scene and "AGC_SCENE" in os.environ:
         eff_scene_arg = os.environ.get("AGC_SCENE")
 
     workspace_root = get_workspace(eff_ws_arg, root=root)
-    scene_root, active_scene = resolve_workspace_root(eff_ws_arg, eff_scene_arg, root=root)
+    scene_root, active_scene = resolve_workspace_root(eff_ws_arg, eff_scene_arg, runtime=eff_rt_arg, root=root)
     default_svg, default_model_file = _discover_scene_model_paths(scene_root, active_scene)
 
-    allow_file_env = bool(use_env and not explicit_ws and not explicit_scene)
+    allow_file_env = bool(use_env and not explicit_ws and not explicit_rt and not explicit_scene)
 
     def _pick(
         explicit_val: Optional[str | os.PathLike[str]],
@@ -186,9 +323,7 @@ def resolve_scene_paths(
         return default_path
 
     resolved_svg = _pick(svg_path, "AGC_SVG_PATH", default_svg)
-    resolved_model_file = (
-        resolved_svg if resolved_svg.suffix.lower() == ".e" else default_model_file
-    )
+    resolved_model_file = resolved_svg if resolved_svg.suffix.lower() == ".e" else default_model_file
 
     return ScenePaths(
         workspace_root=workspace_root,
@@ -203,20 +338,316 @@ def resolve_scene_paths(
 
 
 def add_workspace_scene_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
-    """为入口程序 CLI 解析器统一注册 ``--workspace`` 与 ``--scene`` 参数。"""
+    """向后兼容：为 AGC 入口程序 CLI 解析器注册 ``--workspace`` / ``--runtime`` / ``--scene``。"""
+    return add_config_arguments(parser, include_server=False)
+
+
+# ==================== 4. 公共运行时管理与统一 CLI 参数接口 ====================
+ConfigListener = Callable[[RuntimeConfig], None]
+
+_CONFIG_LOCK = threading.RLock()
+_LISTENERS: list[ConfigListener] = []
+
+
+def _read_env(*names: str) -> str | None:
+    for name in names:
+        if name in os.environ:
+            return os.environ[name]
+    return None
+
+
+def _default_ports_map() -> dict[str, int]:
+    merged: dict[str, int] = {}
+    for key, val in PORTS.items():
+        merged[_normalize_service_key(key)] = normalize_port(val, default=PORT)
+    if not merged:
+        merged["default"] = normalize_port(PORT, default=PORT)
+    return merged
+
+
+def resolve_config(
+    workspace: str | os.PathLike[str] | None = None,
+    runtime: str | os.PathLike[str] | None = None,
+    scene: str | os.PathLike[str] | None = None,
+    host: str | None = None,
+    port: int | str | None = None,
+    *,
+    service: str | None = None,
+    ports: Mapping[str, int | str] | None = None,
+    use_env: bool = True,
+    base_dir: Path | None = None,
+) -> RuntimeConfig:
+    """无副作用地解析生效配置：显式参数 > 环境变量 > 本模块默认常量。"""
+    prefix = ENV_PREFIX.strip().upper()
+    ws_override = workspace is not None and bool(os.fspath(workspace).strip())
+    rt_override = runtime is not None
+    sc_override = scene is not None
+    host_override = host is not None and bool(str(host).strip())
+    port_override = port is not None and (not isinstance(port, str) or bool(port.strip()))
+    ports_override = bool(ports)
+
+    if ws_override:
+        ws_raw: str | os.PathLike[str] = workspace  # type: ignore[assignment]
+    else:
+        env_ws = _read_env(f"{prefix}_WORKSPACE", f"{prefix}_WORKSPACE_ROOT") if (use_env and prefix) else None
+        ws_raw = env_ws.strip() if (env_ws is not None and env_ws.strip()) else WORKSPACE
+
+    if rt_override:
+        rt_raw = runtime
+    else:
+        env_rt = _read_env(f"{prefix}_RUNTIME", f"{prefix}_RUNTIME_NAME") if (use_env and prefix) else None
+        rt_raw = env_rt if env_rt is not None else RUNTIME
+
+    if sc_override:
+        sc_raw = scene
+    else:
+        env_sc = _read_env(f"{prefix}_SCENE", f"{prefix}_SCENE_NAME") if (use_env and prefix) else None
+        sc_raw = env_sc if env_sc is not None else SCENE
+
+    if host_override:
+        host_raw: str | None = host
+    else:
+        env_host = _read_env(f"{prefix}_HOST") if (use_env and prefix) else None
+        host_raw = env_host if (env_host is not None and env_host.strip()) else HOST
+
+    resolved_ports = _default_ports_map()
+    if use_env and prefix:
+        for svc_key, default_p in list(resolved_ports.items()):
+            env_svc_port = _read_env(f"{prefix}_{_service_env_token(svc_key)}_PORT")
+            if env_svc_port is not None and env_svc_port.strip():
+                resolved_ports[svc_key] = normalize_port(env_svc_port, default=default_p)
+    if ports:
+        for svc_key, val in ports.items():
+            norm_key = _normalize_service_key(svc_key)
+            resolved_ports[norm_key] = normalize_port(val, default=resolved_ports.get(norm_key, PORT))
+
+    svc_key = _normalize_service_key(service) if (service is not None and str(service).strip()) else None
+    if svc_key is not None:
+        default_svc_port = resolved_ports.get(svc_key, normalize_port(PORT, default=PORT))
+        if port_override:
+            active_port = normalize_port(port, default=default_svc_port)
+        elif use_env and prefix:
+            env_specific = _read_env(f"{prefix}_{_service_env_token(svc_key)}_PORT")
+            active_port = normalize_port(env_specific, default=default_svc_port) if (env_specific is not None and env_specific.strip()) else default_svc_port
+        else:
+            active_port = default_svc_port
+        resolved_ports[svc_key] = active_port
+    else:
+        if port_override:
+            active_port = normalize_port(port, default=PORT)
+        else:
+            env_port = _read_env(f"{prefix}_PORT") if (use_env and prefix) else None
+            active_port = normalize_port(env_port, default=PORT) if (env_port is not None and env_port.strip()) else normalize_port(PORT, default=PORT)
+        if port_override and not ports_override:
+            for k, v in PORTS.items():
+                if v == PORT:
+                    resolved_ports[_normalize_service_key(k)] = active_port
+                    break
+
+    path_overridden = ws_override or rt_override or sc_override
+    return RuntimeConfig(
+        workspace=_resolve_workspace_path(ws_raw, base_dir=base_dir),
+        runtime=normalize_subpath(rt_raw, field_name="runtime"),
+        scene=normalize_subpath(sc_raw, field_name="scene"),
+        host=normalize_host(host_raw, default=HOST),
+        port=active_port,
+        ports=tuple(resolved_ports.items()),
+        overridden=path_overridden or host_override or port_override or ports_override,
+        path_overridden=path_overridden,
+    )
+
+
+_ACTIVE_CONFIG: RuntimeConfig = resolve_config()
+
+
+def get_config() -> RuntimeConfig:
+    with _CONFIG_LOCK:
+        return _ACTIVE_CONFIG
+
+
+def get_workspace(
+    workspace: str | os.PathLike[str] | None = None,
+    *,
+    root: str | os.PathLike[str] | None = None,
+) -> Path:
+    base = Path(root).resolve() if root is not None else PROJECT_ROOT
+    if workspace is not None and os.fspath(workspace).strip():
+        return _resolve_workspace_path(workspace, base_dir=base)
+    if root is not None or not get_config().path_overridden:
+        return _resolve_workspace_path(WORKSPACE, base_dir=base)
+    return get_config().workspace
+
+
+def get_runtime(override: str | os.PathLike[str] | None = None) -> str:
+    if override is not None:
+        return normalize_subpath(override, field_name="runtime")
+    return normalize_subpath(RUNTIME, field_name="runtime") if not get_config().path_overridden else get_config().runtime
+
+
+def get_scene(scene: str | os.PathLike[str] | None = None) -> str:
+    if scene is not None:
+        return normalize_scene(scene)
+    return normalize_scene(SCENE) if not get_config().path_overridden else get_config().scene
+
+
+def get_host(override: str | None = None) -> str:
+    if override is not None and str(override).strip():
+        return normalize_host(override, default=HOST)
+    return get_config().host
+
+
+def get_port(service: str | None = None, *, override: int | str | None = None) -> int:
+    base_port = get_config().get_port(service)
+    if override is not None and (not isinstance(override, str) or override.strip()):
+        return normalize_port(override, default=base_port)
+    return base_port
+
+
+def get_ports() -> dict[str, int]:
+    return get_config().ports_dict
+
+
+def get_scene_dir(
+    workspace: str | os.PathLike[str] | None = None,
+    runtime: str | os.PathLike[str] | None = None,
+    scene: str | os.PathLike[str] | None = None,
+) -> Path:
+    if workspace is None and runtime is None and scene is None:
+        return get_config().scene_dir
+    current = get_config()
+    return RuntimeConfig(
+        workspace=get_workspace(workspace) if workspace is not None else current.workspace,
+        runtime=get_runtime(runtime) if runtime is not None else current.runtime,
+        scene=get_scene(scene) if scene is not None else current.scene,
+        host=current.host,
+        port=current.port,
+        ports=current.ports,
+        overridden=True,
+        path_overridden=True,
+    ).scene_dir
+
+
+def get_sqldb_dir(
+    workspace: str | os.PathLike[str] | None = None,
+    runtime: str | os.PathLike[str] | None = None,
+    scene: str | os.PathLike[str] | None = None,
+) -> Path:
+    return get_scene_dir(workspace=workspace, runtime=runtime, scene=scene) / "sqldb"
+
+
+def register_config_listener(listener: ConfigListener) -> None:
+    with _CONFIG_LOCK:
+        if listener not in _LISTENERS:
+            _LISTENERS.append(listener)
+
+
+def configure(
+    workspace: str | os.PathLike[str] | None = None,
+    runtime: str | os.PathLike[str] | None = None,
+    scene: str | os.PathLike[str] | None = None,
+    host: str | None = None,
+    port: int | str | None = None,
+    *,
+    service: str | None = None,
+    ports: Mapping[str, int | str] | None = None,
+    use_env: bool = True,
+) -> RuntimeConfig:
+    global _ACTIVE_CONFIG
+    cfg = resolve_config(
+        workspace=workspace,
+        runtime=runtime,
+        scene=scene,
+        host=host,
+        port=port,
+        service=service,
+        ports=ports,
+        use_env=use_env,
+    )
+    with _CONFIG_LOCK:
+        _ACTIVE_CONFIG = cfg
+        listeners = tuple(_LISTENERS)
+    for listener in listeners:
+        listener(cfg)
+    return cfg
+
+
+def reset_config(*, use_env: bool = True) -> RuntimeConfig:
+    return configure(workspace=None, runtime=None, scene=None, host=None, port=None, use_env=use_env)
+
+
+def add_config_arguments(
+    parser: argparse.ArgumentParser,
+    *,
+    service: str | None = None,
+    include_server: bool = True,
+) -> argparse.ArgumentParser:
     parser.add_argument(
-        "--workspace",
-        "--workspace-dir",
-        dest="workspace",
-        type=str,
-        default=None,
-        help="工作区根目录（有指定值用指定值，未指定时读取 config.WORKSPACE）",
+        "--workspace", "--workspace-root", "--workspace-dir",
+        dest="workspace", default=None,
+        help=f"工作区根目录路径（未指定时默认使用 config.WORKSPACE: {WORKSPACE}）",
     )
     parser.add_argument(
-        "--scene",
-        dest="scene",
-        type=str,
-        default=None,
-        help="场景名称或相对子路径（有指定值用指定值，未指定时读取 config.SCENE）",
+        "--runtime", "--runtime-name",
+        dest="runtime", default=None,
+        help=f"运行态目录名称，空串表示跳过（默认 config.RUNTIME: {RUNTIME!r}）",
     )
+    parser.add_argument(
+        "--scene", "--scene-name", "--scenario",
+        dest="scene", default=None,
+        help=f"场景名称或子路径，空串表示跳过（默认 config.SCENE: {SCENE!r}）",
+    )
+    if include_server:
+        default_port = _default_ports_map().get(_normalize_service_key(service), PORT) if service else PORT
+        port_label = f"config.PORTS[{service!r}]: {default_port}" if service else f"config.PORT: {default_port}"
+        parser.add_argument("--host", dest="host", default=None, help=f"服务监听主机地址（默认 config.HOST: {HOST}）")
+        parser.add_argument("--port", dest="port", type=int, default=None, help=f"服务监听端口（默认 {port_label}）")
     return parser
+
+
+def apply_cli_config(args: argparse.Namespace, *, service: str | None = None) -> RuntimeConfig:
+    return configure(
+        workspace=getattr(args, "workspace", None),
+        runtime=getattr(args, "runtime", None),
+        scene=getattr(args, "scene", None),
+        host=getattr(args, "host", None),
+        port=getattr(args, "port", None),
+        service=service,
+    )
+
+
+__all__ = [
+    "MODULE_NAME",
+    "ENV_PREFIX",
+    "PROJECT_ROOT",
+    "WORKSPACE",
+    "RUNTIME",
+    "SCENE",
+    "HOST",
+    "PORT",
+    "PORTS",
+    "BaseRuntimeConfig",
+    "RuntimeConfig",
+    "ScenePaths",
+    "normalize_subpath",
+    "normalize_host",
+    "normalize_port",
+    "normalize_scene",
+    "resolve_config",
+    "get_config",
+    "get_workspace",
+    "get_runtime",
+    "get_scene",
+    "get_host",
+    "get_port",
+    "get_ports",
+    "get_scene_dir",
+    "get_sqldb_dir",
+    "resolve_workspace_root",
+    "resolve_scene_paths",
+    "configure",
+    "reset_config",
+    "register_config_listener",
+    "add_config_arguments",
+    "add_workspace_scene_args",
+    "apply_cli_config",
+]
