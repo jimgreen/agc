@@ -46,6 +46,7 @@ from agc_store import (
     DEFAULT_WEB_RUNTIME_SETTINGS,
     enrich_strategy_command_meta,
 )
+from config import resolve_scene_paths
 
 # 策略预设方案（与学员台对齐）
 STRATEGY_PRESETS: Dict[str, Dict[str, Any]] = {
@@ -245,24 +246,39 @@ class AGCRealtimeService:
     def __init__(
         self,
         *,
-        model_db: str | Path = DEFAULT_MODEL_DB,
-        scada_db: str | Path = DEFAULT_SCADA_DB,
-        svg_path: str | Path = DEFAULT_SVG_PATH,
-        agc_db: str | Path = DEFAULT_AGC_DB,
+        workspace: Optional[str | Path] = None,
+        scene: Optional[str] = None,
+        model_db: Optional[str | Path] = None,
+        scada_db: Optional[str | Path] = None,
+        svg_path: Optional[str | Path] = None,
+        agc_db: Optional[str | Path] = None,
         command_endpoint: Optional[str | Path] = None,
         command_sender: Optional[Callable[[str, int, int, Any], bool]] = None,
         start_background: bool = True,
         ack_timeout_seconds: float = 15.0,
         ack_poll_interval_seconds: float = 0.2,
     ) -> None:
-        self.adapter = QinlingDataAdapter(
+        paths = resolve_scene_paths(
+            workspace=workspace,
+            scene=scene,
             model_db=model_db,
             scada_db=scada_db,
             svg_path=svg_path,
+            agc_db=agc_db,
+        )
+        self.workspace_root = paths.workspace_root
+        self.scene = paths.scene
+        self.scene_root = paths.scene_root
+        self.adapter = QinlingDataAdapter(
+            model_db=paths.model_db,
+            scada_db=paths.scada_db,
+            svg_path=paths.svg_path,
             command_endpoint=command_endpoint,
             command_sender=command_sender,
+            workspace=workspace,
+            scene=scene,
         )
-        self.store = AGCRealtimeStore(agc_db)
+        self.store = AGCRealtimeStore(paths.agc_db, workspace=workspace, scene=scene)
         self.lock = threading.RLock()
         self._cycle_lock = threading.RLock()
         self.started_at = _now_iso()

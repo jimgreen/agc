@@ -1,8 +1,4 @@
 {
   "host": "127.0.0.1",
-  "port": 8765,
-  "model_db": "D:\\codex\\workspace\\realtime\\qinling\\sqldb\\model\\devices.db",
-  "scada_db": "D:\\codex\\workspace\\realtime\\qinling\\sqldb\\scada\\scdfe_d.db",
-  "svg_path": "D:\\codex\\workspace\\realtime\\qinling\\model\\qinling.e",
-  "agc_db": "D:\\codex\\workspace\\realtime\\qinling\\sqldb\\agc\\agc.db"
+  "port": 8765
 }

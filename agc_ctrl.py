@@ -16,9 +16,11 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 ROOT_DIR = Path(__file__).resolve().parents[1]
 AGC_DIR = Path(__file__).resolve().parent
 for path in (ROOT_DIR, AGC_DIR):
-    if str(path) not in sys.path:
-        sys.path.insert(0, str(path))
+    if str(path) in sys.path:
+        sys.path.remove(str(path))
+    sys.path.insert(0, str(path))
 
+from config import ScenePaths, add_workspace_scene_args, resolve_scene_paths
 from efile_read import EBook, efile_factory
 
 try:
@@ -2007,7 +2009,9 @@ def load_model(model_file: Path):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AGC control loop for wind/solar/storage/diesel/load coordination.")
-    parser.add_argument("--model", default=str(DEFAULT_MODEL_FILE), help="AGC model E file.")
+    add_workspace_scene_args(parser)
+    parser.add_argument("--model", default=None, help="AGC model E file (defaults to workspace/scene model or model_real.e).")
+    parser.add_argument("--agc-db", default=None, help="AGC SQLite database path (defaults to workspace/scene sqldb/agc/agc.db).")
     parser.add_argument("--log-file", default=None, help="Log file path.")
     parser.add_argument("--ctrl-output", default=str(DEFAULT_CTRL_OUTPUT_FILE), help="Control result E file path. Use empty string to disable.")
     parser.add_argument("--ctrl-trigger", type=int, default=None, help="Control period in seconds. Default uses E file or 60.")
@@ -2018,11 +2022,36 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def resolve_cli_paths(args: argparse.Namespace) -> Tuple[Path, Optional[Path], ScenePaths]:
+    """根据 CLI 参数或 config.py 配置解析模型文件与数据库路径。"""
+    paths = resolve_scene_paths(
+        workspace=args.workspace,
+        scene=args.scene,
+        agc_db=args.agc_db,
+    )
+    if args.model is not None and str(args.model).strip() != "":
+        model_file = Path(args.model)
+    elif paths.model_file.is_file() or args.workspace is not None or args.scene is not None:
+        model_file = paths.model_file
+    else:
+        model_file = DEFAULT_MODEL_FILE
+
+    if args.agc_db is not None and str(args.agc_db).strip() != "":
+        db_path: Optional[Path] = Path(args.agc_db)
+    elif args.workspace is not None or args.scene is not None or paths.agc_db.exists():
+        db_path = paths.agc_db
+    else:
+        db_path = None
+    return model_file, db_path, paths
+
+
 def main(argv: Optional[list] = None) -> int:
     args = build_parser().parse_args(argv)
-    model_file = Path(args.model)
+    model_file, db_path, paths = resolve_cli_paths(args)
     log_file = None if args.log_file is None else Path(args.log_file)
     ctrl_output_file = None if args.ctrl_output == "" else Path(args.ctrl_output)
+    print(f"工作区: {paths.workspace_root} | 场景: {paths.scene or '(root)'}")
+    print(f"模型文件: {model_file}")
     print(f"日志文件: {log_file or _default_log_file()}")
     print("系统启动中...")
     model = load_model(model_file)
@@ -2032,17 +2061,31 @@ def main(argv: Optional[list] = None) -> int:
         ctrl_output_file=ctrl_output_file,
         ctrl_trigger=args.ctrl_trigger,
         gather_trigger=args.gather_trigger,
+        db_path=db_path,
     )
-    if args.ctrl_step:
-        do_one_ctrl, agc_ctrl_stg_check, _ = _load_control_functions()
-        agc_control_once(config, do_one_ctrl, agc_ctrl_stg_check)
-    elif args.step:
-        do_one_ctrl, agc_ctrl_stg_check, do_renew_gen_fur_calc = _load_control_functions()
-        agc_control_step(config, do_one_ctrl, agc_ctrl_stg_check, do_renew_gen_fur_calc)
-    else:
-        agc_control_loop(config, max_control_cycles=args.max_control_cycles)
-    config.logger.info("系统运行结束")
-    return 0
+    try:
+        if args.ctrl_step:
+            do_one_ctrl, agc_ctrl_stg_check, _ = _load_control_functions()
+            agc_control_once(config, do_one_ctrl, agc_ctrl_stg_check)
+        elif args.step:
+            do_one_ctrl, agc_ctrl_stg_check, do_renew_gen_fur_calc = _load_control_functions()
+            agc_control_step(config, do_one_ctrl, agc_ctrl_stg_check, do_renew_gen_fur_calc)
+        else:
+            agc_control_loop(config, max_control_cycles=args.max_control_cycles)
+        config.logger.info("系统运行结束")
+        return 0
+    finally:
+        for handler in list(config.logger.handlers):
+            config.logger.removeHandler(handler)
+            try:
+                handler.close()
+            except Exception:
+                pass
+        if getattr(config, "data_store", None) is not None:
+            try:
+                config.data_store.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

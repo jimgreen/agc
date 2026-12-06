@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from config import resolve_scene_paths
+
 # scdfe_d 设备宽表控制状态码（与 scdfe_d/measurement_layout.py 官方枚举完全对齐）
 SCDFE_D_CTRL_STATUS_IDLE = 0          # 空闲
 SCDFE_D_CTRL_STATUS_PENDING = 1       # 待回执
@@ -44,30 +46,11 @@ SCDFE_D_CTRL_STATUS_LABELS: Dict[int, str] = {
 
 SCDFE_D_YK_COLUMNS = frozenset({"run_stat", "status", "closed_status", "start_stop", "open_close"})
 
-DEFAULT_MODEL_DB = Path(
-    os.environ.get(
-        "AGC_MODEL_DB",
-        r"D:\codex\workspace\realtime\qinling\sqldb\model\devices.db",
-    )
-)
-DEFAULT_SCADA_DB = Path(
-    os.environ.get(
-        "AGC_SCADA_DB",
-        r"D:\codex\workspace\realtime\qinling\sqldb\scada\scdfe_d.db",
-    )
-)
-DEFAULT_SVG_PATH = Path(
-    os.environ.get(
-        "AGC_SVG_PATH",
-        r"D:\codex\workspace\realtime\qinling\model\qinling.e",
-    )
-)
-DEFAULT_AGC_DB = Path(
-    os.environ.get(
-        "AGC_DB",
-        r"D:\codex\workspace\realtime\qinling\sqldb\agc\agc.db",
-    )
-)
+_INITIAL_SCENE_PATHS = resolve_scene_paths()
+DEFAULT_MODEL_DB = _INITIAL_SCENE_PATHS.model_db
+DEFAULT_SCADA_DB = _INITIAL_SCENE_PATHS.scada_db
+DEFAULT_SVG_PATH = _INITIAL_SCENE_PATHS.svg_path
+DEFAULT_AGC_DB = _INITIAL_SCENE_PATHS.agc_db
 
 
 # 物理设备主表及域归属
@@ -500,15 +483,28 @@ class QinlingDataAdapter:
 
     def __init__(
         self,
-        model_db: str | Path = DEFAULT_MODEL_DB,
-        scada_db: str | Path = DEFAULT_SCADA_DB,
-        svg_path: str | Path = DEFAULT_SVG_PATH,
+        model_db: Optional[str | Path] = None,
+        scada_db: Optional[str | Path] = None,
+        svg_path: Optional[str | Path] = None,
         command_endpoint: Optional[str | Path] = None,
         command_sender: Optional[Callable[[str, int, int, Any], bool]] = None,
+        *,
+        workspace: Optional[str | Path] = None,
+        scene: Optional[str] = None,
     ) -> None:
-        self.model_db = Path(model_db)
-        self.scada_db = Path(scada_db)
-        self.svg_input_path = Path(svg_path)
+        paths = resolve_scene_paths(
+            workspace=workspace,
+            scene=scene,
+            model_db=model_db,
+            scada_db=scada_db,
+            svg_path=svg_path,
+        )
+        self.workspace_root = paths.workspace_root
+        self.scene = paths.scene
+        self.scene_root = paths.scene_root
+        self.model_db = paths.model_db
+        self.scada_db = paths.scada_db
+        self.svg_input_path = paths.svg_path
         self.svg_file, self.e_file = resolve_svg_file(self.svg_input_path)
         # 保留参数签名兼容旧调用方，但严禁直接连接 scdfe_c；控制通道统一面向 scdfe_d.db
         self.command_endpoint: Optional[Path] = self.scada_db

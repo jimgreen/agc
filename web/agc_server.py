@@ -33,6 +33,7 @@ from agc_datasources import (
     DEFAULT_SVG_PATH,
 )
 from agc_service import AGCRealtimeService, STRATEGY_PRESETS
+from config import add_workspace_scene_args
 
 HMI_DIR = Path(__file__).resolve().parent / "hmi"
 
@@ -449,6 +450,8 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                             "service": "qinling-agc",
                             "pid": os.getpid(),
                             "started_at": service.started_at,
+                            "workspace": str(service.workspace_root),
+                            "scene": service.scene,
                             "model_db": str(service.adapter.model_db),
                             "scada_db": str(service.adapter.scada_db),
                             "svg_file": str(service.adapter.svg_file or ""),
@@ -1016,16 +1019,20 @@ def create_server(
     *,
     host: str = "127.0.0.1",
     port: int = 8765,
-    model_db: str | Path = DEFAULT_MODEL_DB,
-    scada_db: str | Path = DEFAULT_SCADA_DB,
-    svg_path: str | Path = DEFAULT_SVG_PATH,
-    agc_db: str | Path = DEFAULT_AGC_DB,
+    workspace: Optional[str | Path] = None,
+    scene: Optional[str] = None,
+    model_db: Optional[str | Path] = None,
+    scada_db: Optional[str | Path] = None,
+    svg_path: Optional[str | Path] = None,
+    agc_db: Optional[str | Path] = None,
     command_endpoint: Optional[str | Path] = None,
     command_sender=None,
     start_background: bool = True,
 ) -> tuple[ExclusiveThreadingHTTPServer, AGCRealtimeService]:
     """创建排他监听的 AGC HTTP 服务与后台算法服务实例。"""
     service = AGCRealtimeService(
+        workspace=workspace,
+        scene=scene,
         model_db=model_db,
         scada_db=scada_db,
         svg_path=svg_path,
@@ -1045,12 +1052,13 @@ def create_server(
 
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="秦岭微电网 AGC 算法后台与 Web HMI 服务")
+    add_workspace_scene_args(parser)
     parser.add_argument("--host", default="127.0.0.1", help="监听地址")
     parser.add_argument("--port", type=int, default=8765, help="监听端口")
-    parser.add_argument("--model-db", default=str(DEFAULT_MODEL_DB), help="输入模型库 (devices.db)")
-    parser.add_argument("--scada-db", default=str(DEFAULT_SCADA_DB), help="实时数据库 (scdfe_d.db)")
-    parser.add_argument("--svg", default=str(DEFAULT_SVG_PATH), help="SVG 接线图或关联 .e 路径")
-    parser.add_argument("--agc-db", default=str(DEFAULT_AGC_DB), help="AGC 持久化库 (agc.db)")
+    parser.add_argument("--model-db", default=None, help="输入模型库 (devices.db；未指定时按 workspace/scene 推导)")
+    parser.add_argument("--scada-db", default=None, help="实时数据库 (scdfe_d.db；未指定时按 workspace/scene 推导)")
+    parser.add_argument("--svg", default=None, help="SVG 接线图或关联 .e 路径（未指定时按 workspace/scene 推导）")
+    parser.add_argument("--agc-db", default=None, help="AGC 持久化库 (agc.db；未指定时按 workspace/scene 推导)")
     return parser.parse_args(argv)
 
 
@@ -1059,6 +1067,8 @@ def main(argv=None) -> int:
     server, service = create_server(
         host=args.host,
         port=args.port,
+        workspace=args.workspace,
+        scene=args.scene,
         model_db=args.model_db,
         scada_db=args.scada_db,
         svg_path=args.svg,
@@ -1068,6 +1078,7 @@ def main(argv=None) -> int:
     print(
         f"[AGC Web] 服务已启动: http://{args.host}:{args.port}/\n"
         f"  MCP 端点: http://{args.host}:{args.port}/mcp (Streamable HTTP · 别名 /api/mcp)\n"
+        f"  工作区: {service.workspace_root} | 场景: {service.scene or '(root)'}\n"
         f"  模型库: {service.adapter.model_db}\n"
         f"  实时库: {service.adapter.scada_db}\n"
         f"  接线图: {service.adapter.svg_file}\n"

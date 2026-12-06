@@ -18,11 +18,21 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 if __package__:
     from .agc_schema import open_database
+    from .config import resolve_scene_paths
 else:
     from agc_schema import open_database
+    from config import resolve_scene_paths
 
 
-DEFAULT_DB_PATH = Path(os.environ.get("AGC_DB", r"D:\codex\sqldb\realtime\agc\agc.db"))
+def get_default_db_path(
+    workspace: Optional[str | Path] = None,
+    scene: Optional[str] = None,
+) -> Path:
+    """按显式 workspace/scene 或 config.py 配置值动态解析 AGC 数据库路径。"""
+    return resolve_scene_paths(workspace=workspace, scene=scene).agc_db
+
+
+DEFAULT_DB_PATH = get_default_db_path()
 
 
 def _now() -> str:
@@ -54,15 +64,29 @@ class AGCDataStore:
         ("load", "energyconsumer"),
     )
 
-    def __init__(self, path: Path = DEFAULT_DB_PATH) -> None:
+    def __init__(
+        self,
+        path: Optional[str | Path] = None,
+        *,
+        workspace: Optional[str | Path] = None,
+        scene: Optional[str] = None,
+    ) -> None:
         self.lock = threading.RLock()
-        self.path, self.conn = open_database(path)
+        target = Path(path) if path is not None else get_default_db_path(workspace=workspace, scene=scene)
+        self.path, self.conn = open_database(target)
 
     @classmethod
-    def for_model(cls, model_path: Optional[Path] = None, path: Optional[Path] = None) -> Optional["AGCDataStore"]:
+    def for_model(
+        cls,
+        model_path: Optional[Path] = None,
+        path: Optional[Path] = None,
+        *,
+        workspace: Optional[str | Path] = None,
+        scene: Optional[str] = None,
+    ) -> Optional["AGCDataStore"]:
         """Open the configured DB when available, creating it for explicit paths."""
-        target = Path(path) if path is not None else DEFAULT_DB_PATH
-        if path is None and not target.exists() and model_path is None:
+        target = Path(path) if path is not None else get_default_db_path(workspace=workspace, scene=scene)
+        if path is None and workspace is None and scene is None and not target.exists() and model_path is None:
             return None
         return cls(target)
 

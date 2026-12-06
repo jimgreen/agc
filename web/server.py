@@ -8,6 +8,7 @@ model in memory, exposes a small JSON API, and serves the browser HMI from
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import mimetypes
@@ -33,14 +34,15 @@ if str(AGC_DIR) not in sys.path:
     sys.path.insert(0, str(AGC_DIR))
 
 import agc_ctrl  # noqa: E402  (the project is intentionally stdlib-only)
-from agc_db import DEFAULT_DB_PATH  # noqa: E402
+from agc_db import get_default_db_path  # noqa: E402
 from agc_schema import open_database  # noqa: E402
+from config import add_workspace_scene_args, resolve_scene_paths  # noqa: E402
 
 
 WEB_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = WEB_DIR / "public"
 DATA_DIR = WEB_DIR / "data"
-DB_PATH = Path(os.environ.get("AGC_DB", DEFAULT_DB_PATH))
+DB_PATH = get_default_db_path()
 MODEL_FILE = Path(os.environ.get("AGC_MODEL", AGC_DIR / "model_real.e"))
 PORT = int(os.environ.get("AGC_WEB_PORT", "8765"))
 
@@ -342,7 +344,26 @@ class AGCDatabase:
 class AGCState:
     """Thread-safe application state and the bridge to ``agc_ctrl``."""
 
-    def __init__(self, database_path=DB_PATH, data_dir=DATA_DIR, start_worker=True) -> None:
+    def __init__(
+        self,
+        database_path: Optional[str | Path] = None,
+        data_dir: str | Path = DATA_DIR,
+        start_worker: bool = True,
+        *,
+        model_file: Optional[str | Path] = None,
+        workspace: Optional[str | Path] = None,
+        scene: Optional[str] = None,
+    ) -> None:
+        paths = resolve_scene_paths(workspace=workspace, scene=scene, agc_db=database_path)
+        self.workspace_root = paths.workspace_root
+        self.scene = paths.scene
+        resolved_db = Path(database_path) if database_path is not None else paths.agc_db
+        if model_file is not None:
+            resolved_model = Path(model_file)
+        elif (workspace is not None or scene is not None) and paths.model_file.is_file():
+            resolved_model = paths.model_file
+        else:
+            resolved_model = MODEL_FILE
         data_dir = Path(data_dir)
         data_dir.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
@@ -354,18 +375,18 @@ class AGCState:
         self.last_error = ""
         self._synced_cycle = -1
         self.started_at = _utc_now()
-        self.db = AGCDatabase(database_path)
+        self.db = AGCDatabase(resolved_db)
         self.settings_path = data_dir / "settings.json"
         self.device_modes_path = data_dir / "device_modes.json"
         self.history_path = data_dir / "history.json"
         self.command_history_path = data_dir / "command_history.json"
         self.log_path = data_dir / "agc_web.log"
-        self.model = agc_ctrl.load_model(MODEL_FILE)
+        self.model = agc_ctrl.load_model(resolved_model)
         self.config = agc_ctrl.initialize_system(
             self.model,
             log_file=self.log_path,
             ctrl_output_file=data_dir / "dev_ctrl.e",
-            db_path=database_path,
+            db_path=resolved_db,
         )
         self.config.control_mode = self.control_mode
         self.do_one_ctrl, self.agc_ctrl_stg_check, self.do_renew_gen_fur_calc = (
@@ -1295,19 +1316,54 @@ class AGCHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def main() -> None:
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="AGC Web HMI server")
+    add_workspace_scene_args(parser)
+    parser.add_argument("--host", default=os.environ.get("AGC_WEB_HOST", "127.0.0.1"), help="监听地址")
+    parser.add_argument("--port", type=int, default=PORT, help="监听端口")
+    parser.add_argument("--model", default=None, help="模型 .e 文件路径（未指定时按 workspace/scene 或默认模型解析）")
+    parser.add_argument("--agc-db", default=None, help="AGC 数据库路径（未指定时按 workspace/scene 推导）")
+    parser.add_argument("--data-dir", default=str(DATA_DIR), help="本地状态数据目录")
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> None:
     global STATE
-    address = os.environ.get("AGC_WEB_HOST", "127.0.0.1")
-    server = AGCHTTPServer((address, PORT), HMIHandler)
-    STATE = AGCState()
-    print(f"AGC Web HMI: http://{address}:{PORT}")
-    print(f"模型文件: {MODEL_FILE}")
+    args = parse_args(argv)
+    paths = resolve_scene_paths(
+        workspace=args.workspace,
+        scene=args.scene,
+        agc_db=args.agc_db,
+    )
+    model_path = (
+        Path(args.model)
+        if args.model is not None and str(args.model).strip() != ""
+        else (paths.model_file if paths.model_file.is_file() else MODEL_FILE)
+    )
+    server = AGCHTTPServer((args.host, int(args.port)), HMIHandler)
+    try:
+        STATE = AGCState(
+            database_path=paths.agc_db,
+            data_dir=Path(args.data_dir),
+            start_worker=True,
+            model_file=model_path,
+            workspace=args.workspace,
+            scene=args.scene,
+        )
+    except BaseException:
+        server.server_close()
+        raise
+    print(f"AGC Web HMI: http://{args.host}:{args.port}")
+    print(f"工作区: {paths.workspace_root} | 场景: {paths.scene or '(root)'}")
+    print(f"模型文件: {model_path}")
+    print(f"AGC 库: {paths.agc_db}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        STATE.close()
+        if STATE is not None:
+            STATE.close()
         server.server_close()
 
 

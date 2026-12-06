@@ -2,10 +2,11 @@
 
 可独立于 Web 服务运行，按设定周期采集 ``scdfe_d.db``、执行交直流与氢能协同
 控制决策算法、在闭环模式下下发四遥指令，并将控制参数、计算策略、趋势曲线与日志
-持久化写入 ``D:\\codex\\workspace\\realtime\\qinling\\sqldb\\agc\\agc.db``。
+持久化写入由 ``config.py``（``WORKSPACE`` / ``SCENE``）或命令行参数指定的 ``agc.db``。
 
 示例：
     python agc_backend.py --once
+    python agc_backend.py --workspace ../workspace --scene realtime/qinling --once
     python agc_backend.py --loop --mode open --interval 2
 """
 
@@ -18,21 +19,21 @@ import sys
 import time
 from pathlib import Path
 
-from agc_datasources import (
-    DEFAULT_AGC_DB,
-    DEFAULT_MODEL_DB,
-    DEFAULT_SCADA_DB,
-    DEFAULT_SVG_PATH,
-)
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from agc_service import AGCRealtimeService
+from config import add_workspace_scene_args, resolve_scene_paths
 
 
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="秦岭微电网 AGC 独立算法后台")
-    parser.add_argument("--model-db", default=str(DEFAULT_MODEL_DB), help="输入模型数据库路径 (devices.db)")
-    parser.add_argument("--scada-db", default=str(DEFAULT_SCADA_DB), help="实时数据数据库路径 (scdfe_d.db)")
-    parser.add_argument("--svg", default=str(DEFAULT_SVG_PATH), help="SVG 接线图或关联 .e 模型路径")
-    parser.add_argument("--agc-db", default=str(DEFAULT_AGC_DB), help="AGC 参数/策略/曲线/日志持久化库路径")
+    add_workspace_scene_args(parser)
+    parser.add_argument("--model-db", default=None, help="输入模型数据库路径 (devices.db；未指定时按 workspace/scene 推导)")
+    parser.add_argument("--scada-db", default=None, help="实时数据数据库路径 (scdfe_d.db；未指定时按 workspace/scene 推导)")
+    parser.add_argument("--svg", default=None, help="SVG 接线图或关联 .e 模型路径（未指定时按 workspace/scene 推导）")
+    parser.add_argument("--agc-db", default=None, help="AGC 参数/策略/曲线/日志持久化库路径（未指定时按 workspace/scene 推导）")
     parser.add_argument("--mode", choices=["open", "closed"], default=None, help="覆盖开环/闭环模式")
     parser.add_argument("--interval", type=float, default=None, help="覆盖自动控制周期（秒）")
     parser.add_argument("--once", action="store_true", help="仅执行一次策略计算并输出摘要后退出")
@@ -42,11 +43,21 @@ def parse_args(argv=None) -> argparse.Namespace:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    paths = resolve_scene_paths(
+        workspace=args.workspace,
+        scene=args.scene,
+        model_db=args.model_db,
+        scada_db=args.scada_db,
+        svg_path=args.svg,
+        agc_db=args.agc_db,
+    )
     service = AGCRealtimeService(
-        model_db=Path(args.model_db),
-        scada_db=Path(args.scada_db),
-        svg_path=Path(args.svg),
-        agc_db=Path(args.agc_db),
+        workspace=args.workspace,
+        scene=args.scene,
+        model_db=paths.model_db,
+        scada_db=paths.scada_db,
+        svg_path=paths.svg_path,
+        agc_db=paths.agc_db,
         start_background=False,
     )
     try:
@@ -61,6 +72,8 @@ def main(argv=None) -> int:
             print(
                 json.dumps(
                     {
+                        "workspace": str(service.workspace_root),
+                        "scene": service.scene,
                         "cycle": res.get("cycle"),
                         "loop_mode": res.get("loop_mode"),
                         "agc_db": res.get("agc_db"),
@@ -88,7 +101,8 @@ def main(argv=None) -> int:
 
         service.set_auto_enabled(True)
         print(
-            f"[AGC Backend] 启动成功 | 模型={args.model_db} | 实时库={args.scada_db} | AGC库={args.agc_db} | 模式={service.loop_mode}",
+            f"[AGC Backend] 启动成功 | 工作区={service.workspace_root} | 场景={service.scene or '(root)'} "
+            f"| 模型={paths.model_db} | 实时库={paths.scada_db} | AGC库={paths.agc_db} | 模式={service.loop_mode}",
             flush=True,
         )
         while not stop_flag:

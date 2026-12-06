@@ -209,6 +209,8 @@ class AGCBackendBridge:
         service: Optional[AGCRealtimeService] = None,
         mode: str = "auto",
         base_url: str = "http://127.0.0.1:8765",
+        workspace: Optional[str | Path] = None,
+        scene: Optional[str] = None,
         model_db: Optional[str | Path] = None,
         scada_db: Optional[str | Path] = None,
         svg_path: Optional[str | Path] = None,
@@ -221,6 +223,8 @@ class AGCBackendBridge:
         self.base_url = _normalize_loopback_base_url(base_url)
         self._parsed_base = urlparse(self.base_url)
         self._base_path = (self._parsed_base.path or "").rstrip("/")
+        self._workspace = workspace
+        self._scene = scene
         self._model_db = model_db
         self._scada_db = scada_db
         self._svg_path = svg_path
@@ -361,6 +365,10 @@ class AGCBackendBridge:
             from agc_service import AGCRealtimeService as _SvcCls
 
             kwargs: Dict[str, Any] = {"start_background": False}
+            if self._workspace is not None:
+                kwargs["workspace"] = self._workspace
+            if self._scene is not None:
+                kwargs["scene"] = self._scene
             if self._model_db is not None:
                 kwargs["model_db"] = self._model_db
             if self._scada_db is not None:
@@ -393,6 +401,8 @@ class AGCBackendBridge:
             "ok": True,
             "service": "qinling-agc",
             "started_at": svc.started_at,
+            "workspace": str(svc.workspace_root),
+            "scene": svc.scene,
             "model_db": str(svc.adapter.model_db),
             "scada_db": str(svc.adapter.scada_db),
             "svg_file": str(svc.adapter.svg_file or ""),

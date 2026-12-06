@@ -1,7 +1,7 @@
 """AGC SQLite 持久化数据访问层。
 
-默认存储路径：``D:\\codex\\workspace\\realtime\\qinling\\sqldb\\agc\\agc.db``
-（可通过 ``AGC_DB`` 环境变量或构造参数覆盖）。
+默认存储路径由 ``config.py`` 中的 ``WORKSPACE`` 与 ``SCENE`` 动态推导为
+``<workspace>/<scene>/sqldb/agc/agc.db``（可通过命令行参数、构造参数或环境变量覆盖）。
 
 所有表结构由 ``agc_schema.open_realtime_database`` 自动初始化并同步至
 RTDB 原生结构目录（``rtdb_schema_*``），支持算法后台与 Web 服务并发访问。
@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Seque
 
 from agc_datasources import DEFAULT_AGC_DB
 from agc_schema import open_realtime_database
+from config import resolve_scene_paths
 
 
 DEFAULT_BACKEND_RUNTIME_SETTINGS: Dict[str, Any] = {
@@ -144,9 +145,20 @@ def enrich_strategy_command_meta(raw: Mapping[str, Any], available_kw: Optional[
 class AGCRealtimeStore:
     """面向秦岭实时 AGC 的 SQLite 持久化存储。"""
 
-    def __init__(self, path: str | Path = DEFAULT_AGC_DB) -> None:
+    def __init__(
+        self,
+        path: Optional[str | Path] = None,
+        *,
+        workspace: Optional[str | Path] = None,
+        scene: Optional[str] = None,
+    ) -> None:
         self.lock = threading.RLock()
-        self.path, self.conn = open_realtime_database(Path(path))
+        target = (
+            Path(path)
+            if path is not None
+            else resolve_scene_paths(workspace=workspace, scene=scene).agc_db
+        )
+        self.path, self.conn = open_realtime_database(target)
         # 补充高频查询联合索引（仅索引，不改变既有 9 张表结构），消除大库全表 SCAN
         try:
             with self.lock:

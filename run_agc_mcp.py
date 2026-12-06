@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agc_mcp import AGCBackendBridge, AGCMcpServer, SUPPORTED_PROTOCOL_VERSIONS
+from config import add_workspace_scene_args, resolve_scene_paths
 
 
 def _load_startup_defaults() -> dict[str, Any]:
@@ -172,6 +173,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     default_base_url = os.environ.get("AGC_BASE_URL") or f"http://{default_host}:{default_web_port}"
 
     parser = argparse.ArgumentParser(description="秦岭微电网 AGC MCP 服务启动入口")
+    add_workspace_scene_args(parser)
     parser.add_argument(
         "--transport",
         choices=("streamable-http", "stdio"),
@@ -192,18 +194,33 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--scada-db", default=cfg.get("scada_db"), help="embedded 模式实时库路径")
     parser.add_argument("--svg", default=cfg.get("svg_path"), help="embedded 模式接线图路径")
     parser.add_argument("--agc-db", default=cfg.get("agc_db"), help="embedded 模式 AGC 库路径")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.workspace is None and cfg.get("workspace") is not None:
+        args.workspace = str(cfg["workspace"])
+    if args.scene is None and cfg.get("scene") is not None:
+        args.scene = str(cfg["scene"])
+    return args
 
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
-    bridge = AGCBackendBridge(
-        mode=args.mode,
-        base_url=args.base_url,
+    paths = resolve_scene_paths(
+        workspace=args.workspace,
+        scene=args.scene,
         model_db=args.model_db,
         scada_db=args.scada_db,
         svg_path=args.svg,
         agc_db=args.agc_db,
+    )
+    bridge = AGCBackendBridge(
+        mode=args.mode,
+        base_url=args.base_url,
+        workspace=args.workspace,
+        scene=args.scene,
+        model_db=paths.model_db,
+        scada_db=paths.scada_db,
+        svg_path=paths.svg_path,
+        agc_db=paths.agc_db,
     )
     mcp_server = AGCMcpServer(bridge, tool_prefix=args.prefix)
     try:

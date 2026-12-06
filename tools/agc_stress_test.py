@@ -29,6 +29,7 @@ if str(AGC_DIR) not in sys.path:
     sys.path.insert(0, str(AGC_DIR))
 
 import agc_ctrl
+from config import add_workspace_scene_args, resolve_scene_paths
 from efile_read import efile_factory_from_file
 
 
@@ -753,21 +754,36 @@ code{{background:#edf2f7;border-radius:4px;padding:2px 4px}} .small{{font-size:1
     output_path.write_text(document, encoding="utf-8")
 
 
-def main() -> int:
+def parse_args(argv: List[str] | None = None):
     import argparse
 
     parser = argparse.ArgumentParser(description="Run large deterministic AGC scenario stress tests and write HTML.")
+    add_workspace_scene_args(parser)
     parser.add_argument("--cases", type=int, default=DEFAULT_CASES)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
-    parser.add_argument("--model", type=Path, default=AGC_DIR / "model_real.e")
+    parser.add_argument("--model", type=Path, default=None)
     parser.add_argument("--output", type=Path, default=AGC_DIR / "output" / "agc_stress_test_report.html")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.cases < 10000:
         parser.error("--cases 必须不少于 10000")
+    return args
 
+
+def resolve_stress_model_path(args) -> Path:
+    if args.model is not None:
+        return Path(args.model)
+    paths = resolve_scene_paths(workspace=args.workspace, scene=args.scene)
+    if paths.model_file.is_file() or args.workspace is not None or args.scene is not None:
+        return paths.model_file
+    return AGC_DIR / "model_real.e"
+
+
+def main(argv: List[str] | None = None) -> int:
+    args = parse_args(argv)
+    model_path = resolve_stress_model_path(args)
     start = time.perf_counter()
-    print(f"加载模型: {args.model}")
-    base_model = efile_factory_from_file(args.model)
+    print(f"加载模型: {model_path}")
+    base_model = efile_factory_from_file(model_path)
     logger = _logger()
     rng = random.Random(args.seed)
     results: List[CaseResult] = []
@@ -777,7 +793,7 @@ def main() -> int:
         if (case_id + 1) % 1000 == 0 or case_id + 1 == args.cases:
             print(f"已完成 {case_id + 1}/{args.cases}")
     elapsed = time.perf_counter() - start
-    _html_report(results, args.seed, elapsed, args.model, args.output)
+    _html_report(results, args.seed, elapsed, model_path, args.output)
 
     total = len(results)
     print(f"HTML 报告: {args.output}")
