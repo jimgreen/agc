@@ -25,8 +25,9 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import config
 from agc_mcp import AGCBackendBridge, AGCMcpServer, SUPPORTED_PROTOCOL_VERSIONS
-from config import add_workspace_scene_args, resolve_scene_paths
+from config import add_config_arguments, resolve_scene_paths
 
 
 def _load_startup_defaults() -> dict[str, Any]:
@@ -42,10 +43,16 @@ def _load_startup_defaults() -> dict[str, Any]:
 def _create_standalone_http_server(
     mcp_server: AGCMcpServer,
     *,
-    host: str,
-    port: int,
+    host: Optional[str] = None,
+    port: Optional[int] = None,
 ):
     from web.agc_server import ExclusiveThreadingHTTPServer
+
+    resolved_host = config.get_host(host)
+    if port == 0 and not isinstance(port, bool):
+        resolved_port = 0
+    else:
+        resolved_port = config.get_port("mcp", override=port)
 
     mcp_paths = {"/mcp", "/api/mcp"}
 
@@ -142,7 +149,7 @@ def _create_standalone_http_server(
             )
             self._send_mcp(status_code, resp_bytes, ctype, session_id=resp_sid)
 
-    return ExclusiveThreadingHTTPServer((host, int(port)), StandaloneMcpHandler)
+    return ExclusiveThreadingHTTPServer((resolved_host, int(resolved_port)), StandaloneMcpHandler)
 
 
 def _run_stdio_loop(mcp_server: AGCMcpServer) -> int:
@@ -166,14 +173,22 @@ def _run_stdio_loop(mcp_server: AGCMcpServer) -> int:
     return 0
 
 
+def _resolve_default_base_url(cfg: dict[str, Any]) -> str:
+    env_url = os.environ.get("AGC_BASE_URL", "").strip()
+    if env_url:
+        return env_url
+    web_host = config.get_host(cfg.get("host"))
+    if web_host in {"0.0.0.0", "::", "[::]"}:
+        web_host = "127.0.0.1"
+    web_port = config.get_port("web", override=cfg.get("port"))
+    return f"http://{web_host}:{web_port}"
+
+
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     cfg = _load_startup_defaults()
-    default_host = str(cfg.get("host") or "127.0.0.1")
-    default_web_port = int(cfg.get("port") or 8765)
-    default_base_url = os.environ.get("AGC_BASE_URL") or f"http://{default_host}:{default_web_port}"
 
     parser = argparse.ArgumentParser(description="秦岭微电网 AGC MCP 服务启动入口")
-    add_workspace_scene_args(parser)
+    add_config_arguments(parser, service="mcp", include_server=True)
     parser.add_argument(
         "--transport",
         choices=("streamable-http", "stdio"),
@@ -186,9 +201,11 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         default=os.environ.get("AGC_MCP_MODE", "auto"),
         help="后端连接模式：auto 自动优先连在线 Web 服务，不可达回退内嵌引擎",
     )
-    parser.add_argument("--base-url", default=default_base_url, help="在线 AGC Web 服务地址（proxy/auto 模式）")
-    parser.add_argument("--host", default="127.0.0.1", help="独立 Streamable HTTP 监听地址")
-    parser.add_argument("--port", type=int, default=8766, help="独立 Streamable HTTP 监听端口")
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="在线 AGC Web 服务地址（proxy/auto 模式；未指定时按 AGC_BASE_URL / config.HOST + config.PORTS['web'] 推导）",
+    )
     parser.add_argument("--prefix", default="agc", help="统一工具模块总前缀（默认 agc）")
     parser.add_argument("--model-db", default=cfg.get("model_db"), help="embedded 模式模型库路径")
     parser.add_argument("--scada-db", default=cfg.get("scada_db"), help="embedded 模式实时库路径")
@@ -197,6 +214,8 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.workspace is None and cfg.get("workspace") is not None:
         args.workspace = str(cfg["workspace"])
+    if args.runtime is None and cfg.get("runtime") is not None:
+        args.runtime = str(cfg["runtime"])
     if args.scene is None and cfg.get("scene") is not None:
         args.scene = str(cfg["scene"])
     return args
@@ -204,8 +223,11 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
+    cfg = _load_startup_defaults()
+    effective_base_url = args.base_url or _resolve_default_base_url(cfg)
     paths = resolve_scene_paths(
         workspace=args.workspace,
+        runtime=args.runtime,
         scene=args.scene,
         model_db=args.model_db,
         scada_db=args.scada_db,
@@ -214,8 +236,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     bridge = AGCBackendBridge(
         mode=args.mode,
-        base_url=args.base_url,
+        base_url=effective_base_url,
         workspace=args.workspace,
+        runtime=args.runtime,
         scene=args.scene,
         model_db=paths.model_db,
         scada_db=paths.scada_db,
@@ -233,9 +256,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             return _run_stdio_loop(mcp_server)
 
         httpd = _create_standalone_http_server(mcp_server, host=args.host, port=args.port)
+        bind_host, bind_port = httpd.server_address[0], httpd.server_address[1]
         print(
-            f"[AGC MCP] Streamable HTTP 服务已启动: http://{args.host}:{args.port}/mcp (别名 /api/mcp)\n"
-            f"  后端模式: {args.mode} (base_url={args.base_url})\n"
+            f"[AGC MCP] Streamable HTTP 服务已启动: http://{bind_host}:{bind_port}/mcp (别名 /api/mcp)\n"
+            f"  后端模式: {args.mode} (base_url={effective_base_url})\n"
             f"  工具前缀: {args.prefix}_<module>_<action> (共 {len(mcp_server.list_tools())} 个工具 / {len(mcp_server.list_resources())} 个资源)",
             flush=True,
         )

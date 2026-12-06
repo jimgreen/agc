@@ -74,22 +74,42 @@ async function aiCopyText(text, btnEl = null) {
   if (!str) return false;
   let ok = false;
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
       await navigator.clipboard.writeText(str);
       ok = true;
     }
   } catch (_e) {}
   if (!ok) {
+    let ta = null;
+    const onCopy = (event) => {
+      if (event.clipboardData) {
+        event.clipboardData.setData("text/plain", str);
+        event.preventDefault();
+        ok = true;
+      }
+    };
     try {
-      const ta = document.createElement("textarea");
+      const openDialogs = document.querySelectorAll("dialog[open]");
+      const host = openDialogs.length ? openDialogs[openDialogs.length - 1] : document.body;
+      ta = document.createElement("textarea");
       ta.value = str;
+      ta.setAttribute("readonly", "");
       ta.style.position = "fixed";
+      ta.style.top = "0";
+      ta.style.left = "-9999px";
       ta.style.opacity = "0";
-      document.body.appendChild(ta);
+      ta.style.pointerEvents = "none";
+      host.appendChild(ta);
+      ta.focus({ preventScroll: true });
       ta.select();
-      ok = document.execCommand("copy");
-      ta.remove();
-    } catch (_e) {}
+      ta.setSelectionRange(0, str.length);
+      document.addEventListener("copy", onCopy);
+      ok = document.execCommand("copy") || ok;
+    } catch (_e) {
+    } finally {
+      document.removeEventListener("copy", onCopy);
+      if (ta) ta.remove();
+    }
   }
   if (ok && btnEl) {
     const old = btnEl.dataset.oldLabel || btnEl.textContent;

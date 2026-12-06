@@ -45,6 +45,7 @@ def main(argv=None) -> int:
     args = parse_args(argv)
     paths = resolve_scene_paths(
         workspace=args.workspace,
+        runtime=args.runtime,
         scene=args.scene,
         model_db=args.model_db,
         scada_db=args.scada_db,
@@ -53,6 +54,7 @@ def main(argv=None) -> int:
     )
     service = AGCRealtimeService(
         workspace=args.workspace,
+        runtime=args.runtime,
         scene=args.scene,
         model_db=paths.model_db,
         scada_db=paths.scada_db,

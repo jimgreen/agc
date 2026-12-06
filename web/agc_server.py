@@ -26,6 +26,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+import config
 from agc_datasources import (
     DEFAULT_AGC_DB,
     DEFAULT_MODEL_DB,
@@ -33,7 +34,7 @@ from agc_datasources import (
     DEFAULT_SVG_PATH,
 )
 from agc_service import AGCRealtimeService, STRATEGY_PRESETS
-from config import add_workspace_scene_args
+from config import add_config_arguments, add_workspace_scene_args
 
 HMI_DIR = Path(__file__).resolve().parent / "hmi"
 
@@ -119,6 +120,10 @@ class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
 
     def server_close(self) -> None:
         if self._ipv6_companion is not None:
+            try:
+                self._ipv6_companion.shutdown()
+            except Exception:
+                pass
             try:
                 self._ipv6_companion.server_close()
             except Exception:
@@ -1017,9 +1022,10 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
 
 def create_server(
     *,
-    host: str = "127.0.0.1",
-    port: int = 8765,
+    host: Optional[str] = None,
+    port: Optional[int] = None,
     workspace: Optional[str | Path] = None,
+    runtime: Optional[str] = None,
     scene: Optional[str] = None,
     model_db: Optional[str | Path] = None,
     scada_db: Optional[str | Path] = None,
@@ -1030,8 +1036,14 @@ def create_server(
     start_background: bool = True,
 ) -> tuple[ExclusiveThreadingHTTPServer, AGCRealtimeService]:
     """创建排他监听的 AGC HTTP 服务与后台算法服务实例。"""
+    resolved_host = config.get_host(host)
+    if port == 0 and not isinstance(port, bool):
+        resolved_port = 0
+    else:
+        resolved_port = config.get_port("web", override=port)
     service = AGCRealtimeService(
         workspace=workspace,
+        runtime=runtime,
         scene=scene,
         model_db=model_db,
         scada_db=scada_db,
@@ -1043,7 +1055,7 @@ def create_server(
     )
     handler_cls = make_handler(service, HMI_DIR)
     try:
-        server = ExclusiveThreadingHTTPServer((host, int(port)), handler_cls)
+        server = ExclusiveThreadingHTTPServer((resolved_host, int(resolved_port)), handler_cls)
     except BaseException:
         service.close()
         raise
@@ -1052,13 +1064,11 @@ def create_server(
 
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="秦岭微电网 AGC 算法后台与 Web HMI 服务")
-    add_workspace_scene_args(parser)
-    parser.add_argument("--host", default="127.0.0.1", help="监听地址")
-    parser.add_argument("--port", type=int, default=8765, help="监听端口")
-    parser.add_argument("--model-db", default=None, help="输入模型库 (devices.db；未指定时按 workspace/scene 推导)")
-    parser.add_argument("--scada-db", default=None, help="实时数据库 (scdfe_d.db；未指定时按 workspace/scene 推导)")
-    parser.add_argument("--svg", default=None, help="SVG 接线图或关联 .e 路径（未指定时按 workspace/scene 推导）")
-    parser.add_argument("--agc-db", default=None, help="AGC 持久化库 (agc.db；未指定时按 workspace/scene 推导)")
+    add_config_arguments(parser, service="web", include_server=True)
+    parser.add_argument("--model-db", default=None, help="输入模型库 (devices.db；未指定时按 workspace/runtime/scene 推导)")
+    parser.add_argument("--scada-db", default=None, help="实时数据库 (scdfe_d.db；未指定时按 workspace/runtime/scene 推导)")
+    parser.add_argument("--svg", default=None, help="SVG 接线图或关联 .e 路径（未指定时按 workspace/runtime/scene 推导）")
+    parser.add_argument("--agc-db", default=None, help="AGC 持久化库 (agc.db；未指定时按 workspace/runtime/scene 推导)")
     return parser.parse_args(argv)
 
 
@@ -1068,6 +1078,7 @@ def main(argv=None) -> int:
         host=args.host,
         port=args.port,
         workspace=args.workspace,
+        runtime=args.runtime,
         scene=args.scene,
         model_db=args.model_db,
         scada_db=args.scada_db,
@@ -1075,9 +1086,10 @@ def main(argv=None) -> int:
         agc_db=args.agc_db,
         start_background=True,
     )
+    bind_host, bind_port = server.server_address[0], server.server_address[1]
     print(
-        f"[AGC Web] 服务已启动: http://{args.host}:{args.port}/\n"
-        f"  MCP 端点: http://{args.host}:{args.port}/mcp (Streamable HTTP · 别名 /api/mcp)\n"
+        f"[AGC Web] 服务已启动: http://{bind_host}:{bind_port}/\n"
+        f"  MCP 端点: http://{bind_host}:{bind_port}/mcp (Streamable HTTP · 别名 /api/mcp)\n"
         f"  工作区: {service.workspace_root} | 场景: {service.scene or '(root)'}\n"
         f"  模型库: {service.adapter.model_db}\n"
         f"  实时库: {service.adapter.scada_db}\n"

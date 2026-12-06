@@ -2024,21 +2024,24 @@ def build_parser() -> argparse.ArgumentParser:
 
 def resolve_cli_paths(args: argparse.Namespace) -> Tuple[Path, Optional[Path], ScenePaths]:
     """根据 CLI 参数或 config.py 配置解析模型文件与数据库路径。"""
+    runtime = getattr(args, "runtime", None)
     paths = resolve_scene_paths(
         workspace=args.workspace,
+        runtime=runtime,
         scene=args.scene,
         agc_db=args.agc_db,
     )
+    has_explicit_scope = args.workspace is not None or runtime is not None or args.scene is not None
     if args.model is not None and str(args.model).strip() != "":
         model_file = Path(args.model)
-    elif paths.model_file.is_file() or args.workspace is not None or args.scene is not None:
+    elif paths.model_file.is_file() or has_explicit_scope:
         model_file = paths.model_file
     else:
         model_file = DEFAULT_MODEL_FILE
 
     if args.agc_db is not None and str(args.agc_db).strip() != "":
         db_path: Optional[Path] = Path(args.agc_db)
-    elif args.workspace is not None or args.scene is not None or paths.agc_db.exists():
+    elif has_explicit_scope or paths.agc_db.exists():
         db_path = paths.agc_db
     else:
         db_path = None

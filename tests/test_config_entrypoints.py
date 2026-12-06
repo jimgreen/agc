@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -67,15 +68,17 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
         self.scene_cli = "simulation/beta"
         self.files_cli = _populate_scene_files(self.ws_cli / "simulation" / "beta", "beta")
 
-        # 清理可能干扰测试的环境变量
+        # 清理可能干扰测试的环境变量，并复位 config 全局锁定状态
         env_clean = {
             k: v
             for k, v in os.environ.items()
-            if k not in {"AGC_WORKSPACE", "AGC_SCENE", "AGC_MODEL_DB", "AGC_SCADA_DB", "AGC_SVG_PATH", "AGC_DB"}
+            if not k.startswith("AGC_")
         }
         self._env_patch = patch.dict(os.environ, env_clean, clear=True)
         self._env_patch.start()
         self.addCleanup(self._env_patch.stop)
+        config.reset_config(use_env=False)
+        self.addCleanup(config.reset_config)
 
     def test_config_module_defaults_and_validation(self) -> None:
         self.assertTrue(isinstance(config.WORKSPACE, str) and config.WORKSPACE)
@@ -311,6 +314,151 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
             lower = py_file.read_text(encoding="utf-8").lower()
             for token in forbidden:
                 self.assertNotIn(token, lower, f"{py_file.name} 仍残留写死路径 {token}")
+
+    @staticmethod
+    def _reserve_free_port() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return int(sock.getsockname()[1])
+
+    def test_config_dynamic_getters_and_configure_lock(self) -> None:
+        with patch.multiple(
+            config,
+            WORKSPACE=str(self.ws_default),
+            RUNTIME="sim_rt",
+            SCENE="case_dyn",
+            HOST="127.0.0.1",
+            PORT=19001,
+            PORTS={"web": 19001, "mcp": 19002},
+        ):
+            self.assertEqual(config.get_workspace(), self.ws_default.resolve())
+            self.assertEqual(config.get_runtime(), "sim_rt")
+            self.assertEqual(config.get_scene(), "case_dyn")
+            self.assertEqual(config.get_host(), "127.0.0.1")
+            self.assertEqual(config.get_port("web"), 19001)
+            self.assertEqual(config.get_port("mcp"), 19002)
+            self.assertEqual(config.get_ports(), {"web": 19001, "mcp": 19002})
+
+            # 环境变量动态覆盖（未 configure 锁定时）
+            with patch.dict(
+                os.environ,
+                {
+                    "AGC_WORKSPACE": str(self.ws_cli),
+                    "AGC_RUNTIME": "env_rt",
+                    "AGC_SCENE": "env_sc",
+                    "AGC_HOST": "0.0.0.0",
+                    "AGC_WEB_PORT": "19101",
+                    "AGC_MCP_PORT": "19102",
+                },
+            ):
+                self.assertEqual(config.get_workspace(), self.ws_cli.resolve())
+                self.assertEqual(config.get_runtime(), "env_rt")
+                self.assertEqual(config.get_scene(), "env_sc")
+                self.assertEqual(config.get_host(), "0.0.0.0")
+                self.assertEqual(config.get_port("web"), 19101)
+                self.assertEqual(config.get_port("mcp"), 19102)
+                self.assertEqual(config.get_ports(), {"web": 19101, "mcp": 19102})
+
+            # configure() 锁定覆盖，reset_config() 恢复动态读取
+            config.configure(
+                workspace=self.ws_cli,
+                runtime="locked_rt",
+                scene="locked_sc",
+                host="127.0.0.2",
+                ports={"web": 19201, "mcp": 19202},
+                use_env=False,
+            )
+            self.assertEqual(config.get_workspace(), self.ws_cli.resolve())
+            self.assertEqual(config.get_runtime(), "locked_rt")
+            self.assertEqual(config.get_scene(), "locked_sc")
+            self.assertEqual(config.get_host(), "127.0.0.2")
+            self.assertEqual(config.get_port("web"), 19201)
+            self.assertEqual(config.get_port("mcp"), 19202)
+            config.reset_config(use_env=False)
+            self.assertEqual(config.get_port("web"), 19001)
+            self.assertEqual(config.get_port("mcp"), 19002)
+
+    def test_servers_and_mcp_use_config_host_ports_and_support_port_zero(self) -> None:
+        free_web = self._reserve_free_port()
+        free_mcp = self._reserve_free_port()
+        while free_mcp == free_web:
+            free_mcp = self._reserve_free_port()
+
+        with patch.multiple(
+            config,
+            WORKSPACE=str(self.ws_default),
+            RUNTIME="realtime",
+            SCENE="alpha",
+            HOST="127.0.0.1",
+            PORT=free_web,
+            PORTS={"web": free_web, "mcp": free_mcp},
+        ):
+            # CLI 默认不硬编码 host / port / runtime
+            for parsed in (
+                run_agc.parse_args([]),
+                agc_server.parse_args([]),
+                run_agc_mcp.parse_args([]),
+                legacy_server.parse_args([]),
+            ):
+                self.assertIsNone(parsed.host)
+                self.assertIsNone(parsed.port)
+                self.assertIsNone(parsed.workspace)
+                self.assertIsNone(parsed.runtime)
+                self.assertIsNone(parsed.scene)
+
+            # AGCBackendBridge 默认 base_url 动态取自 config.py
+            bridge_dyn = AGCBackendBridge(mode="proxy")
+            try:
+                self.assertEqual(bridge_dyn.base_url, f"http://127.0.0.1:{free_web}")
+            finally:
+                bridge_dyn.close()
+
+            # web/agc_server.create_server 不传 host/port 时绑定 config.HOST / config.PORTS["web"]
+            srv_web, svc_web = agc_server.create_server(start_background=False)
+            try:
+                self.assertEqual(srv_web.server_address[0], "127.0.0.1")
+                self.assertEqual(srv_web.server_address[1], free_web)
+                self.assertEqual(svc_web.workspace_root, self.ws_default.resolve())
+                self.assertEqual(svc_web.scene, "realtime/alpha")
+            finally:
+                srv_web.server_close()
+                svc_web.close()
+
+            # run_agc_mcp._create_standalone_http_server 不传 host/port 时绑定 config.PORTS["mcp"]
+            from agc_mcp import AGCMcpServer
+
+            mcp_bridge = AGCBackendBridge(mode="embedded")
+            mcp_srv = AGCMcpServer(mcp_bridge)
+            srv_mcp = run_agc_mcp._create_standalone_http_server(mcp_srv)
+            try:
+                self.assertEqual(srv_mcp.server_address[0], "127.0.0.1")
+                self.assertEqual(srv_mcp.server_address[1], free_mcp)
+            finally:
+                srv_mcp.server_close()
+
+            # 显式传入 port=0 保留 0 并分配系统空闲端口
+            srv_mcp_zero = run_agc_mcp._create_standalone_http_server(mcp_srv, port=0)
+            try:
+                self.assertGreater(srv_mcp_zero.server_address[1], 0)
+            finally:
+                srv_mcp_zero.server_close()
+                mcp_bridge.close()
+
+            # runtime 参数端到端覆盖
+            srv_rt, svc_rt = agc_server.create_server(
+                port=0,
+                workspace=self.ws_cli,
+                runtime="simulation",
+                scene="beta",
+                start_background=False,
+            )
+            try:
+                self.assertGreater(srv_rt.server_address[1], 0)
+                self.assertEqual(svc_rt.scene, "simulation/beta")
+                self.assertEqual(svc_rt.store.path, self.files_cli["agc_db"].resolve())
+            finally:
+                srv_rt.server_close()
+                svc_rt.close()
 
 
 if __name__ == "__main__":

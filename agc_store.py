@@ -150,13 +150,14 @@ class AGCRealtimeStore:
         path: Optional[str | Path] = None,
         *,
         workspace: Optional[str | Path] = None,
+        runtime: Optional[str] = None,
         scene: Optional[str] = None,
     ) -> None:
         self.lock = threading.RLock()
         target = (
             Path(path)
             if path is not None
-            else resolve_scene_paths(workspace=workspace, scene=scene).agc_db
+            else resolve_scene_paths(workspace=workspace, runtime=runtime, scene=scene).agc_db
         )
         self.path, self.conn = open_realtime_database(target)
         # 补充高频查询联合索引（仅索引，不改变既有 9 张表结构），消除大库全表 SCAN

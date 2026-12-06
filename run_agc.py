@@ -1,8 +1,8 @@
 """秦岭微电网 AGC 算法后台与 Web HMI 统一启动入口。
 
-场景与工作区默认直接从同模块 ``config.py``（``WORKSPACE`` / ``SCENE``）读取，
-监听地址与端口读取同目录 ``startup.json``；命令行传入 ``--workspace``、``--scene``
-或其他参数时优先使用命令行指定值。
+工作区、运行态、场景、监听地址与端口默认统一从同模块 ``config.py``
+（``WORKSPACE`` / ``RUNTIME`` / ``SCENE`` / ``HOST`` / ``PORTS["web"]``）读取；
+若同目录 ``startup.json`` 中存在显式覆盖项则次优先，命令行显式参数优先级最高。
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ def build_effective_argv(argv: Optional[Sequence[str]] = None) -> list[str]:
             "host": "--host",
             "port": "--port",
             "workspace": "--workspace",
+            "runtime": "--runtime",
             "scene": "--scene",
             "model_db": "--model-db",
             "scada_db": "--scada-db",

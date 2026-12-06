@@ -34,9 +34,10 @@ if str(AGC_DIR) not in sys.path:
     sys.path.insert(0, str(AGC_DIR))
 
 import agc_ctrl  # noqa: E402  (the project is intentionally stdlib-only)
+import config  # noqa: E402
 from agc_db import get_default_db_path  # noqa: E402
 from agc_schema import open_database  # noqa: E402
-from config import add_workspace_scene_args, resolve_scene_paths  # noqa: E402
+from config import add_config_arguments, add_workspace_scene_args, resolve_scene_paths  # noqa: E402
 
 
 WEB_DIR = Path(__file__).resolve().parent
@@ -44,7 +45,7 @@ PUBLIC_DIR = WEB_DIR / "public"
 DATA_DIR = WEB_DIR / "data"
 DB_PATH = get_default_db_path()
 MODEL_FILE = Path(os.environ.get("AGC_MODEL", AGC_DIR / "model_real.e"))
-PORT = int(os.environ.get("AGC_WEB_PORT", "8765"))
+PORT = config.get_port("web")
 
 
 def _number(value: Any, default: float = 0.0) -> float:
@@ -352,15 +353,16 @@ class AGCState:
         *,
         model_file: Optional[str | Path] = None,
         workspace: Optional[str | Path] = None,
+        runtime: Optional[str] = None,
         scene: Optional[str] = None,
     ) -> None:
-        paths = resolve_scene_paths(workspace=workspace, scene=scene, agc_db=database_path)
+        paths = resolve_scene_paths(workspace=workspace, runtime=runtime, scene=scene, agc_db=database_path)
         self.workspace_root = paths.workspace_root
         self.scene = paths.scene
         resolved_db = Path(database_path) if database_path is not None else paths.agc_db
         if model_file is not None:
             resolved_model = Path(model_file)
-        elif (workspace is not None or scene is not None) and paths.model_file.is_file():
+        elif (workspace is not None or runtime is not None or scene is not None) and paths.model_file.is_file():
             resolved_model = paths.model_file
         else:
             resolved_model = MODEL_FILE
@@ -1318,11 +1320,9 @@ class AGCHTTPServer(ThreadingHTTPServer):
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="AGC Web HMI server")
-    add_workspace_scene_args(parser)
-    parser.add_argument("--host", default=os.environ.get("AGC_WEB_HOST", "127.0.0.1"), help="监听地址")
-    parser.add_argument("--port", type=int, default=PORT, help="监听端口")
-    parser.add_argument("--model", default=None, help="模型 .e 文件路径（未指定时按 workspace/scene 或默认模型解析）")
-    parser.add_argument("--agc-db", default=None, help="AGC 数据库路径（未指定时按 workspace/scene 推导）")
+    add_config_arguments(parser, service="web", include_server=True)
+    parser.add_argument("--model", default=None, help="模型 .e 文件路径（未指定时按 workspace/runtime/scene 或默认模型解析）")
+    parser.add_argument("--agc-db", default=None, help="AGC 数据库路径（未指定时按 workspace/runtime/scene 推导）")
     parser.add_argument("--data-dir", default=str(DATA_DIR), help="本地状态数据目录")
     return parser.parse_args(argv)
 
@@ -1330,8 +1330,18 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[List[str]] = None) -> None:
     global STATE
     args = parse_args(argv)
+    resolved_host = (
+        config.get_host(args.host)
+        if args.host is not None
+        else config.get_host(os.environ.get("AGC_WEB_HOST"))
+    )
+    if args.port == 0 and not isinstance(args.port, bool):
+        resolved_port = 0
+    else:
+        resolved_port = config.get_port("web", override=args.port)
     paths = resolve_scene_paths(
         workspace=args.workspace,
+        runtime=args.runtime,
         scene=args.scene,
         agc_db=args.agc_db,
     )
@@ -1340,7 +1350,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         if args.model is not None and str(args.model).strip() != ""
         else (paths.model_file if paths.model_file.is_file() else MODEL_FILE)
     )
-    server = AGCHTTPServer((args.host, int(args.port)), HMIHandler)
+    server = AGCHTTPServer((resolved_host, int(resolved_port)), HMIHandler)
     try:
         STATE = AGCState(
             database_path=paths.agc_db,
@@ -1348,12 +1358,14 @@ def main(argv: Optional[List[str]] = None) -> None:
             start_worker=True,
             model_file=model_path,
             workspace=args.workspace,
+            runtime=args.runtime,
             scene=args.scene,
         )
     except BaseException:
         server.server_close()
         raise
-    print(f"AGC Web HMI: http://{args.host}:{args.port}")
+    bind_host, bind_port = server.server_address[0], server.server_address[1]
+    print(f"AGC Web HMI: http://{bind_host}:{bind_port}")
     print(f"工作区: {paths.workspace_root} | 场景: {paths.scene or '(root)'}")
     print(f"模型文件: {model_path}")
     print(f"AGC 库: {paths.agc_db}")

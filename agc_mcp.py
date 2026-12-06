@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlencode, urlparse
 
+import config
+
 if TYPE_CHECKING:
     from agc_service import AGCRealtimeService
 
@@ -96,9 +98,17 @@ def _json_dumps(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
-def _normalize_loopback_base_url(base_url: str) -> str:
+def _default_web_base_url() -> str:
+    """动态从 config.py 推导默认在线 AGC Web 服务地址。"""
+    host = config.get_host()
+    if host in {"0.0.0.0", "::", "[::]"}:
+        host = "127.0.0.1"
+    return f"http://{host}:{config.get_port('web')}"
+
+
+def _normalize_loopback_base_url(base_url: Optional[str]) -> str:
     """将 localhost 归一化为 127.0.0.1，避免 Windows 下代理连接撞 IPv6 2 秒超时。"""
-    raw = str(base_url or "http://127.0.0.1:8765").strip().rstrip("/")
+    raw = str(base_url or _default_web_base_url()).strip().rstrip("/")
     parsed = urlparse(raw)
     if (parsed.hostname or "").lower() == "localhost":
         port_part = f":{parsed.port}" if parsed.port else ""
@@ -208,8 +218,9 @@ class AGCBackendBridge:
         *,
         service: Optional[AGCRealtimeService] = None,
         mode: str = "auto",
-        base_url: str = "http://127.0.0.1:8765",
+        base_url: Optional[str] = None,
         workspace: Optional[str | Path] = None,
+        runtime: Optional[str] = None,
         scene: Optional[str] = None,
         model_db: Optional[str | Path] = None,
         scada_db: Optional[str | Path] = None,
@@ -224,6 +235,7 @@ class AGCBackendBridge:
         self._parsed_base = urlparse(self.base_url)
         self._base_path = (self._parsed_base.path or "").rstrip("/")
         self._workspace = workspace
+        self._runtime = runtime
         self._scene = scene
         self._model_db = model_db
         self._scada_db = scada_db
@@ -260,7 +272,7 @@ class AGCBackendBridge:
         if conn is not None:
             conn.timeout = t_val
             return conn
-        host = self._parsed_base.hostname or "127.0.0.1"
+        host = self._parsed_base.hostname or config.get_host()
         is_https = (self._parsed_base.scheme or "http").lower() == "https"
         port = self._parsed_base.port or (443 if is_https else 80)
         cls = http.client.HTTPSConnection if is_https else http.client.HTTPConnection
@@ -367,6 +379,8 @@ class AGCBackendBridge:
             kwargs: Dict[str, Any] = {"start_background": False}
             if self._workspace is not None:
                 kwargs["workspace"] = self._workspace
+            if self._runtime is not None:
+                kwargs["runtime"] = self._runtime
             if self._scene is not None:
                 kwargs["scene"] = self._scene
             if self._model_db is not None:

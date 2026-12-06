@@ -214,18 +214,18 @@ def resolve_workspace_root(
     workspace_root = get_workspace(workspace, root=root)
     if runtime is not None:
         rt_norm = normalize_subpath(runtime, field_name="runtime")
-        sc_norm = normalize_scene(scene) if scene is not None else normalize_scene(SCENE)
+        sc_norm = normalize_scene(scene) if scene is not None else get_scene()
         combined = "/".join(part for part in (rt_norm, sc_norm) if part)
     elif scene is not None:
         sc_norm = normalize_scene(scene)
         if not sc_norm or "/" in sc_norm:
             combined = sc_norm
         else:
-            rt_norm = normalize_subpath(RUNTIME, field_name="runtime")
+            rt_norm = get_runtime()
             combined = "/".join(part for part in (rt_norm, sc_norm) if part)
     else:
-        rt_norm = normalize_subpath(RUNTIME, field_name="runtime")
-        sc_norm = normalize_scene(SCENE)
+        rt_norm = get_runtime()
+        sc_norm = get_scene()
         if "/" in sc_norm or not rt_norm:
             combined = sc_norm
         else:
@@ -302,6 +302,13 @@ def resolve_scene_paths(
         eff_rt_arg = os.environ.get("AGC_RUNTIME")
     if use_env and not explicit_scene and "AGC_SCENE" in os.environ:
         eff_scene_arg = os.environ.get("AGC_SCENE")
+    if not use_env and not get_config().path_overridden:
+        if not explicit_ws:
+            eff_ws_arg = WORKSPACE
+        if not explicit_rt:
+            eff_rt_arg = RUNTIME
+        if not explicit_scene:
+            eff_scene_arg = SCENE
 
     workspace_root = get_workspace(eff_ws_arg, root=root)
     scene_root, active_scene = resolve_workspace_root(eff_ws_arg, eff_scene_arg, runtime=eff_rt_arg, root=root)
@@ -470,41 +477,43 @@ def get_workspace(
     *,
     root: str | os.PathLike[str] | None = None,
 ) -> Path:
+    """获取生效的 workspace 根目录（兼容 ``root`` 基准目录参数、环境变量与动态修改 WORKSPACE）。"""
     base = Path(root).resolve() if root is not None else PROJECT_ROOT
     if workspace is not None and os.fspath(workspace).strip():
         return _resolve_workspace_path(workspace, base_dir=base)
     if root is not None or not get_config().path_overridden:
-        return _resolve_workspace_path(WORKSPACE, base_dir=base)
+        return resolve_config(base_dir=base).workspace
     return get_config().workspace
 
 
 def get_runtime(override: str | os.PathLike[str] | None = None) -> str:
     if override is not None:
         return normalize_subpath(override, field_name="runtime")
-    return normalize_subpath(RUNTIME, field_name="runtime") if not get_config().path_overridden else get_config().runtime
+    return resolve_config().runtime if not get_config().path_overridden else get_config().runtime
 
 
 def get_scene(scene: str | os.PathLike[str] | None = None) -> str:
     if scene is not None:
         return normalize_scene(scene)
-    return normalize_scene(SCENE) if not get_config().path_overridden else get_config().scene
+    return resolve_config().scene if not get_config().path_overridden else get_config().scene
 
 
 def get_host(override: str | None = None) -> str:
     if override is not None and str(override).strip():
         return normalize_host(override, default=HOST)
-    return get_config().host
+    return resolve_config().host if not get_config().overridden else get_config().host
 
 
 def get_port(service: str | None = None, *, override: int | str | None = None) -> int:
-    base_port = get_config().get_port(service)
+    base_cfg = resolve_config(service=service) if not get_config().overridden else get_config()
+    base_port = base_cfg.get_port(service)
     if override is not None and (not isinstance(override, str) or override.strip()):
         return normalize_port(override, default=base_port)
     return base_port
 
 
 def get_ports() -> dict[str, int]:
-    return get_config().ports_dict
+    return resolve_config().ports_dict if not get_config().overridden else get_config().ports_dict
 
 
 def get_scene_dir(
@@ -513,8 +522,8 @@ def get_scene_dir(
     scene: str | os.PathLike[str] | None = None,
 ) -> Path:
     if workspace is None and runtime is None and scene is None:
-        return get_config().scene_dir
-    current = get_config()
+        return resolve_config().scene_dir if not get_config().path_overridden else get_config().scene_dir
+    current = resolve_config() if not get_config().path_overridden else get_config()
     return RuntimeConfig(
         workspace=get_workspace(workspace) if workspace is not None else current.workspace,
         runtime=get_runtime(runtime) if runtime is not None else current.runtime,

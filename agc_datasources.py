@@ -490,10 +490,12 @@ class QinlingDataAdapter:
         command_sender: Optional[Callable[[str, int, int, Any], bool]] = None,
         *,
         workspace: Optional[str | Path] = None,
+        runtime: Optional[str] = None,
         scene: Optional[str] = None,
     ) -> None:
         paths = resolve_scene_paths(
             workspace=workspace,
+            runtime=runtime,
             scene=scene,
             model_db=model_db,
             scada_db=scada_db,

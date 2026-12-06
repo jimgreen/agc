@@ -27,9 +27,11 @@ else:
 def get_default_db_path(
     workspace: Optional[str | Path] = None,
     scene: Optional[str] = None,
+    *,
+    runtime: Optional[str] = None,
 ) -> Path:
-    """按显式 workspace/scene 或 config.py 配置值动态解析 AGC 数据库路径。"""
-    return resolve_scene_paths(workspace=workspace, scene=scene).agc_db
+    """按显式 workspace/runtime/scene 或 config.py 配置值动态解析 AGC 数据库路径。"""
+    return resolve_scene_paths(workspace=workspace, runtime=runtime, scene=scene).agc_db
 
 
 DEFAULT_DB_PATH = get_default_db_path()
@@ -69,10 +71,11 @@ class AGCDataStore:
         path: Optional[str | Path] = None,
         *,
         workspace: Optional[str | Path] = None,
+        runtime: Optional[str] = None,
         scene: Optional[str] = None,
     ) -> None:
         self.lock = threading.RLock()
-        target = Path(path) if path is not None else get_default_db_path(workspace=workspace, scene=scene)
+        target = Path(path) if path is not None else get_default_db_path(workspace=workspace, runtime=runtime, scene=scene)
         self.path, self.conn = open_database(target)
 
     @classmethod
@@ -82,11 +85,12 @@ class AGCDataStore:
         path: Optional[Path] = None,
         *,
         workspace: Optional[str | Path] = None,
+        runtime: Optional[str] = None,
         scene: Optional[str] = None,
     ) -> Optional["AGCDataStore"]:
         """Open the configured DB when available, creating it for explicit paths."""
-        target = Path(path) if path is not None else get_default_db_path(workspace=workspace, scene=scene)
-        if path is None and workspace is None and scene is None and not target.exists() and model_path is None:
+        target = Path(path) if path is not None else get_default_db_path(workspace=workspace, runtime=runtime, scene=scene)
+        if path is None and workspace is None and runtime is None and scene is None and not target.exists() and model_path is None:
             return None
         return cls(target)
 

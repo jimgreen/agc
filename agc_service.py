@@ -247,6 +247,7 @@ class AGCRealtimeService:
         self,
         *,
         workspace: Optional[str | Path] = None,
+        runtime: Optional[str] = None,
         scene: Optional[str] = None,
         model_db: Optional[str | Path] = None,
         scada_db: Optional[str | Path] = None,
@@ -260,6 +261,7 @@ class AGCRealtimeService:
     ) -> None:
         paths = resolve_scene_paths(
             workspace=workspace,
+            runtime=runtime,
             scene=scene,
             model_db=model_db,
             scada_db=scada_db,
@@ -276,9 +278,10 @@ class AGCRealtimeService:
             command_endpoint=command_endpoint,
             command_sender=command_sender,
             workspace=workspace,
+            runtime=runtime,
             scene=scene,
         )
-        self.store = AGCRealtimeStore(paths.agc_db, workspace=workspace, scene=scene)
+        self.store = AGCRealtimeStore(paths.agc_db, workspace=workspace, runtime=runtime, scene=scene)
         self.lock = threading.RLock()
         self._cycle_lock = threading.RLock()
         self.started_at = _now_iso()
