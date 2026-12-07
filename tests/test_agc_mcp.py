@@ -138,7 +138,7 @@ class AGCMcpServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         health = json.loads(raw.decode("utf-8"))
         self.assertEqual(health["mcp_endpoints"], ["/mcp", "/api/mcp"])
-        self.assertEqual(health["mcp_tool_count"], 28)
+        self.assertEqual(health["mcp_tool_count"], 32)
 
         # 2. OPTIONS 预检与 GET 能力探活（/mcp 与 /api/mcp）
         for ep in ("/mcp", "/api/mcp"):
@@ -150,7 +150,7 @@ class AGCMcpServerTests(unittest.TestCase):
             self.assertEqual(st_get, 200)
             info = json.loads(raw_get.decode("utf-8"))
             self.assertEqual(info["transport"], "streamable-http")
-            self.assertEqual(info["toolCount"], 28)
+            self.assertEqual(info["toolCount"], 32)
             self.assertEqual(info["resourceCount"], 5)
             self.assertEqual(info["promptCount"], 3)
 
@@ -285,7 +285,7 @@ class AGCMcpServerTests(unittest.TestCase):
     def test_tool_prefix_naming_and_risk_annotations(self) -> None:
         _, _, resp = self._mcp_call("tools/list", {})
         tools = resp["result"]["tools"]
-        self.assertEqual(len(tools), 28)
+        self.assertEqual(len(tools), 32)
 
         module_counts: Dict[str, int] = {}
         high_risk_names = set()
@@ -313,7 +313,7 @@ class AGCMcpServerTests(unittest.TestCase):
 
         self.assertEqual(
             module_counts,
-            {"monitor": 9, "sim": 4, "ctrl": 5, "dev": 5, "cmd": 2, "sys": 3},
+            {"monitor": 9, "sim": 4, "ctrl": 5, "dev": 5, "cmd": 2, "sys": 7},
         )
         self.assertEqual(
             high_risk_names,
@@ -659,7 +659,98 @@ class AGCMcpServerTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(hdrs.get("content-encoding"), "gzip")
         decoded = json.loads(gzip.decompress(raw_gz).decode("utf-8"))
-        self.assertEqual(len(decoded["result"]["tools"]), 28)
+        self.assertEqual(len(decoded["result"]["tools"]), 32)
+
+    def test_runtime_file_log_mcp_tools_inproc_and_proxy(self) -> None:
+        from datetime import datetime
+        import os
+        import time
+
+        rlog = self.service.runtime_log
+        rlog.log("INFO", "telemetry", "startup", "AGC MCP 按天运行日志测试启动")
+        rlog.log("WARNING", "channel_guard", "ack_slow", "回执延迟预警")
+        rlog.log("ERROR", "telemetry", "scada_read_error", "模拟读取实时库失败 RTU-9")
+
+        old_file = rlog.log_dir / "agc-runtime-20250101.log"
+        old_file.write_text("2025-01-01 00:00:01.000 [ERROR] [system] [old] 过期日志\n", encoding="utf-8")
+        old_ts = time.time() - 120 * 86400
+        os.utime(old_file, (old_ts, old_ts))
+
+        today_str = datetime.now().strftime("%Y-%m-%d")
+
+        # 1. inproc 模式：列出文件（支持 date / filename 过滤）
+        res_list, d_list = self._tool_call("agc_sys_list_runtime_log_files", {})
+        self.assertFalse(res_list["isError"])
+        self.assertGreaterEqual(d_list["total_files"], 2)
+        self.assertGreater(d_list["total_bytes"], 0)
+        self.assertIn(today_str, d_list["dates"])
+
+        res_filt, d_filt = self._tool_call(
+            "agc_sys_list_runtime_log_files",
+            {"date": today_str, "filename": "agc-runtime"},
+        )
+        self.assertFalse(res_filt["isError"])
+        self.assertEqual(d_filt["matched_files"], 1)
+        today_name = d_filt["files"][0]["name"]
+
+        # 2. 查询日志内容（按日期、文件名、关键字、级别、limit）
+        res_err, d_err = self._tool_call(
+            "agc_sys_query_runtime_logs",
+            {"date": today_str, "filename": today_name, "level": "ERROR", "keyword": "RTU-9", "limit": 20},
+        )
+        self.assertFalse(res_err["isError"])
+        self.assertEqual(d_err["matched_lines"], 1)
+        self.assertEqual(d_err["items"][0]["level"], "ERROR")
+        self.assertIn("模拟读取实时库失败", d_err["items"][0]["message"])
+
+        # 3. 通过 proxy 模式验证读取保留策略与设置保留天数并清理
+        bridge = AGCBackendBridge(mode="proxy", base_url=self.base_url)
+        mcp_proxy = AGCMcpServer(bridge)
+        try:
+            pol_resp, _ = mcp_proxy.handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "agc_sys_get_runtime_log_policy", "arguments": {}},
+                }
+            )
+            pol = pol_resp["result"]["structuredContent"]
+            self.assertEqual(pol["retention_days"], 90)
+            self.assertGreaterEqual(pol["file_count"], 2)
+            self.assertGreater(pol["total_bytes"], 0)
+
+            # 非法保留天数拒绝
+            bad_resp, _ = mcp_proxy.handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "agc_sys_set_runtime_log_retention", "arguments": {"retention_days": 0}},
+                }
+            )
+            self.assertTrue(bad_resp["result"]["isError"])
+
+            # 合法保留天数生效并立即清理 120 天前过期文件
+            set_resp, _ = mcp_proxy.handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "agc_sys_set_runtime_log_retention", "arguments": {"retention_days": 30}},
+                }
+            )
+            self.assertFalse(set_resp["result"]["isError"])
+            set_data = set_resp["result"]["structuredContent"]
+            self.assertEqual(set_data["retention_days"], 30)
+            self.assertEqual(set_data["cleanup"]["removed_files"], 1)
+            self.assertFalse(old_file.exists())
+
+            # 复查保留策略已变为 30 天
+            _, pol2 = self._tool_call("agc_sys_get_runtime_log_policy", {})
+            self.assertEqual(pol2["retention_days"], 30)
+        finally:
+            bridge.close()
 
 
 if __name__ == "__main__":

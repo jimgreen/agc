@@ -29,6 +29,11 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, 
 from urllib.parse import urlencode, urlparse
 
 import config
+from runtime_log import (
+    DEFAULT_RETENTION_DAYS as RUNTIME_LOG_DEFAULT_RETENTION_DAYS,
+    MAX_RETENTION_DAYS as RUNTIME_LOG_MAX_RETENTION_DAYS,
+    MIN_RETENTION_DAYS as RUNTIME_LOG_MIN_RETENTION_DAYS,
+)
 
 if TYPE_CHECKING:
     from agc_service import AGCRealtimeService
@@ -400,6 +405,9 @@ class AGCBackendBridge:
 
     def _http_post(self, path: str, payload: Optional[Mapping[str, Any]] = None) -> Any:
         return self._http_request_json("POST", path, payload=dict(payload or {}))
+
+    def _http_put(self, path: str, payload: Optional[Mapping[str, Any]] = None) -> Any:
+        return self._http_request_json("PUT", path, payload=dict(payload or {}))
 
     # ---- 统一业务方法（自动路由至进程内服务或在线 HTTP 代理） ----
 
@@ -970,6 +978,130 @@ class AGCBackendBridge:
             return {"ok": True, "deleted": svc.store.clear_runtime_logs()}
         raise ValueError(f"不支持的维护动作: {action}")
 
+    def list_runtime_log_files(
+        self,
+        *,
+        date_str: str = "",
+        name_filter: str = "",
+    ) -> Dict[str, Any]:
+        mode, svc = self._ensure_backend()
+        if mode == "proxy":
+            listing = dict(
+                self._http_get(
+                    "/api/runtime-file-logs/files",
+                    {"date": date_str, "name": name_filter},
+                )
+                or {}
+            )
+            full_listing = (
+                listing
+                if (not date_str and not name_filter)
+                else dict(self._http_get("/api/runtime-file-logs/files") or {})
+            )
+        else:
+            assert svc is not None
+            listing = svc.runtime_log.list_files(date_str=date_str, name_filter=name_filter)
+            full_listing = listing if (not date_str and not name_filter) else svc.runtime_log.list_files()
+        files = list(listing.get("files") or [])
+        all_files = list(full_listing.get("files") or [])
+        return {
+            **listing,
+            "matched_files": len(files),
+            "total_bytes": sum(int(f.get("size") or 0) for f in all_files),
+            "matched_bytes": sum(int(f.get("size") or 0) for f in files),
+        }
+
+    def query_runtime_file_logs(
+        self,
+        *,
+        file_name: str = "",
+        date_str: str = "",
+        name_filter: str = "",
+        level: str = "",
+        log_type: str = "",
+        keyword: str = "",
+        limit: int = 200,
+        order: str = "desc",
+    ) -> Dict[str, Any]:
+        mode, svc = self._ensure_backend()
+        if mode == "proxy":
+            return dict(
+                self._http_get(
+                    "/api/runtime-file-logs/read",
+                    {
+                        "file": file_name,
+                        "date": date_str,
+                        "name": name_filter,
+                        "level": level,
+                        "type": log_type,
+                        "keyword": keyword,
+                        "limit": limit,
+                        "order": order,
+                    },
+                )
+                or {}
+            )
+        assert svc is not None
+        return svc.runtime_log.read_logs(
+            file_name=file_name,
+            date_str=date_str,
+            name_filter=name_filter,
+            level=level,
+            log_type=log_type,
+            keyword=keyword,
+            limit=limit,
+            order=order,
+        )
+
+    def get_runtime_log_policy(self) -> Dict[str, Any]:
+        mode, svc = self._ensure_backend()
+        if mode == "proxy":
+            cfg = dict(self._http_get("/api/runtime-file-logs/config") or {})
+            listing = dict(self._http_get("/api/runtime-file-logs/files") or {})
+        else:
+            assert svc is not None
+            cfg = svc.runtime_log.get_config()
+            listing = svc.runtime_log.list_files()
+        files = list(listing.get("files") or [])
+        return {
+            **cfg,
+            "min_retention_days": RUNTIME_LOG_MIN_RETENTION_DAYS,
+            "max_retention_days": RUNTIME_LOG_MAX_RETENTION_DAYS,
+            "file_count": len(files),
+            "total_bytes": sum(int(f.get("size") or 0) for f in files),
+            "dates": list(listing.get("dates") or []),
+        }
+
+    def set_runtime_log_retention(self, retention_days: Any) -> Dict[str, Any]:
+        if isinstance(retention_days, bool):
+            raise ValueError("retention_days 必须为 1 到 3650 之间的整数")
+        try:
+            days = int(retention_days)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("retention_days 必须为 1 到 3650 之间的整数") from exc
+        if days < RUNTIME_LOG_MIN_RETENTION_DAYS or days > RUNTIME_LOG_MAX_RETENTION_DAYS:
+            raise ValueError(
+                f"retention_days 必须在 {RUNTIME_LOG_MIN_RETENTION_DAYS} 到 {RUNTIME_LOG_MAX_RETENTION_DAYS} 之间"
+            )
+        mode, svc = self._ensure_backend()
+        if mode == "proxy":
+            updated = dict(self._http_put("/api/runtime-file-logs/config", {"retention_days": days}) or {})
+            cleanup = dict(self._http_post("/api/runtime-file-logs/cleanup", {}) or {})
+            listing = dict(self._http_get("/api/runtime-file-logs/files") or {})
+        else:
+            assert svc is not None
+            updated = svc.runtime_log.set_retention_days(days)
+            cleanup = svc.runtime_log.cleanup_expired(force=True)
+            listing = svc.runtime_log.list_files()
+        files = list(listing.get("files") or [])
+        return {
+            "ok": True,
+            **updated,
+            "cleanup": cleanup,
+            "file_count": len(files),
+            "total_bytes": sum(int(f.get("size") or 0) for f in files),
+        }
+
 
 @dataclass(frozen=True)
 class McpToolSpec:
@@ -1121,7 +1253,7 @@ class AGCMcpServer:
             **extra,
         }
 
-    # ---- 注册全部 28 个按模块分域的 MCP 工具 ----
+    # ---- 注册全部 32 个按模块分域的 MCP 工具 ----
 
     def _register_all_tools(self) -> None:
         b = self.bridge
@@ -2129,6 +2261,106 @@ class AGCMcpServer:
                 "additionalProperties": False,
             },
             handler=_h_maintain_history,
+        )
+
+        # ---- 按天滚动运行日志文件管理（复用 runtime_log.py） ----
+
+        self.register_tool(
+            module="sys",
+            action="list_runtime_log_files",
+            title="列出按天运行日志文件",
+            description="列出 AGC 按天滚动运行日志文件清单（支持按 date、filename 过滤，返回可用日期、文件数与磁盘占用字节数）。",
+            risk_level="read_only",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "default": "", "description": "按自然日过滤（YYYY-MM-DD）"},
+                    "filename": {"type": "string", "default": "", "description": "按日志文件名关键字过滤"},
+                },
+                "additionalProperties": False,
+            },
+            handler=lambda args: b.list_runtime_log_files(
+                date_str=str(args.get("date") or "").strip(),
+                name_filter=str(args.get("filename") or "").strip(),
+            ),
+        )
+
+        def _h_query_runtime_logs(args: Dict[str, Any]) -> Dict[str, Any]:
+            filename = str(args.get("filename") or "").strip()
+            if filename and ("/" in filename or "\\" in filename or ".." in filename):
+                raise ValueError("无效的日志文件名")
+            order = str(args.get("order") or "desc").strip().lower()
+            if order not in {"desc", "asc"}:
+                raise ValueError("order 仅支持 desc 或 asc")
+            file_name_arg = filename if filename.lower().endswith(".log") else ""
+            name_filter_arg = "" if file_name_arg else filename
+            return b.query_runtime_file_logs(
+                file_name=file_name_arg,
+                date_str=str(args.get("date") or "").strip(),
+                name_filter=name_filter_arg,
+                level=str(args.get("level") or "").strip(),
+                log_type=str(args.get("log_type") or "").strip(),
+                keyword=str(args.get("keyword") or "").strip(),
+                limit=_clamp_int(args.get("limit"), 200, 1, 2000),
+                order=order,
+            )
+
+        self.register_tool(
+            module="sys",
+            action="query_runtime_logs",
+            title="查询按天运行日志内容",
+            description="按日期、文件名、关键字、级别（INFO/WARNING/ERROR）与条数上限查询 AGC 按天滚动运行日志文件正文。",
+            risk_level="read_only",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "default": "", "description": "按自然日过滤（YYYY-MM-DD）"},
+                    "filename": {"type": "string", "default": "", "description": "指定日志文件名（如 agc-runtime-20261207.log）或名称关键字"},
+                    "keyword": {"type": "string", "default": "", "description": "日志正文关键字过滤"},
+                    "level": {"type": "string", "enum": ["", "DEBUG", "INFO", "WARNING", "ERROR"], "default": "", "description": "日志级别过滤"},
+                    "log_type": {"type": "string", "default": "", "description": "日志分类过滤（如 telemetry / channel_guard / http）"},
+                    "limit": {"type": "integer", "default": 200, "minimum": 1, "maximum": 2000, "description": "最多返回行数"},
+                    "order": {"type": "string", "enum": ["desc", "asc"], "default": "desc", "description": "排序方向（desc 最新优先 / asc 正序）"},
+                },
+                "additionalProperties": False,
+            },
+            handler=_h_query_runtime_logs,
+        )
+
+        self.register_tool(
+            module="sys",
+            action="get_runtime_log_policy",
+            title="获取运行日志保留策略",
+            description="查询 AGC 按天运行日志文件的保留天数配置、日志目录、当前文件总数与磁盘占用字节数。",
+            risk_level="read_only",
+            input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+            handler=lambda _args: b.get_runtime_log_policy(),
+        )
+
+        self.register_tool(
+            module="sys",
+            action="set_runtime_log_retention",
+            title="设置运行日志保留天数并清理",
+            description="设置 AGC 按天运行日志文件的保留天数（1~3650 天，默认 90）并立即清理所有超期日志文件。",
+            risk_level="write_config",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "retention_days": {
+                        "type": "integer",
+                        "default": RUNTIME_LOG_DEFAULT_RETENTION_DAYS,
+                        "minimum": RUNTIME_LOG_MIN_RETENTION_DAYS,
+                        "maximum": RUNTIME_LOG_MAX_RETENTION_DAYS,
+                        "description": "保留天数（1~3650，默认 90）",
+                    },
+                },
+                "additionalProperties": False,
+            },
+            handler=lambda args: b.set_runtime_log_retention(
+                RUNTIME_LOG_DEFAULT_RETENTION_DAYS
+                if args.get("retention_days") is None
+                else args.get("retention_days")
+            ),
         )
 
     # ---- 注册只读 MCP Resources ----

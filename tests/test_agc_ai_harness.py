@@ -137,7 +137,7 @@ class AGCAiHarnessTests(unittest.TestCase):
         cfg0 = _http_json(f"{self.base_url}/api/ai/config")["config"]
         self.assertEqual(cfg0["mode"], "offline_harness")
         self.assertFalse(cfg0["has_api_key"])
-        self.assertEqual(cfg0["tool_count"], 28)
+        self.assertEqual(cfg0["tool_count"], 32)
 
         # 2. 保存配置并校验 API Key 脱敏返回
         saved = _http_json(
@@ -240,7 +240,7 @@ class AGCAiHarnessTests(unittest.TestCase):
             {"session_id": "ds_multi", "message": "对比四套方案", "page": "agc-control", "lang": "zh-CN"},
         )
         self.assertEqual(len(fake_llm.calls), 2)
-        # 校验暴露给模型的 28 个工具均已剥离 confirm 参数（防模型越权绕过审批）
+        # 校验暴露给模型的 32 个工具均已剥离 confirm 参数（防模型越权绕过审批）
         for tool_def in fake_llm.calls[0]["tools"]:
             props = (tool_def["function"]["parameters"] or {}).get("properties") or {}
             self.assertNotIn("confirm", props, f"高危 confirm 字段不应暴露给模型: {tool_def['function']['name']}")
