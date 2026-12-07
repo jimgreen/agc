@@ -215,6 +215,9 @@ def open_database(path):
     connection = sqlite3.connect(path, timeout=30, check_same_thread=False)
     try:
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA busy_timeout=30000")
         connection.execute("PRAGMA foreign_keys=ON")
         apply_schema(connection, path.stem, script)
     except BaseException:
@@ -233,6 +236,7 @@ def open_realtime_database(path):
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA busy_timeout=30000")
         connection.execute("PRAGMA foreign_keys=ON")
         apply_schema(connection, path.stem, script)
     except BaseException:

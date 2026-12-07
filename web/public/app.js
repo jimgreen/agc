@@ -95,6 +95,10 @@
     state.devicePage = Math.min(state.devicePage, pageCount);
     const start = (state.devicePage - 1) * PAGE_SIZE.devices;
     const visible = filtered.slice(start, start + PAGE_SIZE.devices);
+    const visibleKeys = new Set(visible.map(item => `${item.kind}:${item.id}`));
+    for (const key of [...state.selectedDevices]) {
+      if (!visibleKeys.has(key)) state.selectedDevices.delete(key);
+    }
     $("#deviceTable").innerHTML = visible.map(item => {
       const current = Number(item.power || 0);
       const preset = Number(item.presetPower || 0);
@@ -112,7 +116,7 @@
     $$("[data-curve]").forEach(button => button.addEventListener("click", () => openCurve(button.dataset.curve)));
     $$(`[data-detail]`).forEach(button => button.addEventListener("click", () => selectDeviceDetail(button.dataset.detail)));
     updateSelectionUi();
-    renderPager("#devicePager", state.devicePage, pageCount, page => { state.devicePage = page; renderDevices(devices); });
+    renderPager("#devicePager", state.devicePage, pageCount, page => { state.devicePage = page; state.selectedDevices.clear(); renderDevices(devices); });
   }
 
   function updateSelectionUi() {
@@ -520,9 +524,9 @@
     on("#runBtn", "click", () => control(state.current?.running ? "stop" : "start")); on("#heroRunBtn", "click", () => control(state.current?.running ? "stop" : "start")); on("#stepBtn", "click", () => control("step"));
     on("#controlMode", "change", async event => { try { renderState(await api("/api/mode", { method: "POST", body: JSON.stringify({ mode: event.target.value }) })); toast(event.target.value === "closed_loop" ? "已切换为闭环自动模式" : "已切换为开环预设模式"); } catch (error) { toast(error.message, "error"); } });
     if (pageName === "monitor") {
-      $$(".filter-chip").forEach(button => button.addEventListener("click", () => { $$(".filter-chip").forEach(item => item.classList.remove("active")); button.classList.add("active"); state.filter = button.dataset.filter; renderDevices(state.current?.devices || []); }));
+      $$(".filter-chip").forEach(button => button.addEventListener("click", () => { $$(".filter-chip").forEach(item => item.classList.remove("active")); button.classList.add("active"); state.filter = button.dataset.filter; state.devicePage = 1; state.selectedDevices.clear(); renderDevices(state.current?.devices || []); }));
       on("#selectAllDevices", "change", event => { $$(".device-select").forEach(input => { input.checked = event.target.checked; const key = input.dataset.deviceKey; event.target.checked ? state.selectedDevices.add(key) : state.selectedDevices.delete(key); }); updateSelectionUi(); });
-      on("#deviceSearch", "input", event => { state.deviceSearch = event.target.value; state.devicePage = 1; renderDevices(state.current?.devices || []); });
+      on("#deviceSearch", "input", event => { state.deviceSearch = event.target.value; state.devicePage = 1; state.selectedDevices.clear(); renderDevices(state.current?.devices || []); });
       on("#applyBulkState", "click", applyBulkState); on("#applyBulkPreset", "click", applyBulkPreset);
     }
     on("#saveConfigBtn", "click", async event => { event.preventDefault(); const form = $("#parameterForm"); if (!form) return; const values = Object.fromEntries([...form.querySelectorAll("input")].map(input => [input.name, Number(input.value)])); try { await api("/api/config", { method: "POST", body: JSON.stringify({ parameters: values }) }); text("#saveNote", "已保存"); toast("控制参数已保存"); window.setTimeout(() => text("#saveNote", ""), 2000); } catch (error) { toast(error.message, "error"); } });

@@ -304,7 +304,15 @@ def load_model_tables(model_db: Path, fallback_e_path: Optional[Path] = None) ->
     return {}
 
 
-def _sqlite_rw_connect(path: Path, timeout: float = 5.0) -> sqlite3.Connection:
+def _is_sqlite_busy_error(exc: BaseException) -> bool:
+    """判断异常是否为 SQLite 锁繁忙或数据库锁定错误。"""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
+def _sqlite_rw_connect(path: Path, timeout: float = 10.0) -> sqlite3.Connection:
     """以读写方式连接 scdfe_d.db（启用 WAL 兼容忙等待，用于写回控制设定列）。"""
     resolved = Path(path).resolve()
     conn = sqlite3.connect(str(resolved), timeout=timeout, check_same_thread=False)
@@ -714,77 +722,96 @@ class QinlingDataAdapter:
                 for i, _dt, _dn, pt, _nv in db_tasks:
                     results[i] = (False, "failed", f"实时库不存在: {self.scada_db}", pt, None)
             else:
-                try:
-                    conn = _sqlite_rw_connect(self.scada_db, timeout=5.0)
+                max_attempts = 5
+                base_delay = 0.05
+                for attempt in range(max_attempts):
+                    batch_results: Dict[
+                        int,
+                        Tuple[bool, str, str, Optional[ScadaControlPoint], Optional[int]],
+                    ] = {}
                     try:
-                        conn.execute("BEGIN IMMEDIATE")
-                        now_base_ms = int(round(time.time() * 1000))
-                        for i, _dt, dev_name, pt, norm_val in db_tasks:
-                            tbl = pt.scdfe_table
-                            col = pt.scdfe_col
-                            idx = int(pt.scdfe_idx)
-                            row = conn.execute(
-                                f'SELECT "{col}_cmd_time", "{col}_cmd_rtu", "{col}_cmd_pnt", "{col}_cmd_notuse" '
-                                f'FROM "{tbl}" WHERE idx = ?',
-                                (idx,),
-                            ).fetchone()
-                            if row is None:
-                                results[i] = (
-                                    False,
-                                    "unconfigured",
-                                    f"scdfe_d 表 {tbl} 中未找到 idx={idx}({dev_name})",
-                                    pt,
-                                    None,
-                                )
-                                continue
-                            rtu_live = _parse_positive_int(row[f"{col}_cmd_rtu"])
-                            pnt_live = _parse_positive_int(row[f"{col}_cmd_pnt"])
-                            notuse_live = _int_or_default(row[f"{col}_cmd_notuse"], 0)
-                            if rtu_live is None or pnt_live is None:
-                                results[i] = (
-                                    False,
-                                    "unconfigured",
-                                    f"scdfe_d 控制点 {tbl}.{dev_name}.{col} 未配置有效 RTU/点号",
-                                    pt,
-                                    None,
-                                )
-                                continue
-                            if notuse_live:
-                                results[i] = (
-                                    False,
-                                    "disabled",
-                                    f"scdfe_d 控制点 {tbl}.{dev_name}.{col} 已禁用闭锁",
-                                    pt,
-                                    None,
-                                )
-                                continue
-                            prev_time = _int_or_default(row[f"{col}_cmd_time"], 0)
-                            cmd_time_ms = max(now_base_ms, prev_time + 1)
-                            conn.execute(
-                                f'UPDATE "{tbl}" SET "{col}" = ?, "{col}_cmd_time" = ?, '
-                                f'"{col}_cmd_status" = ?, "{col}_cmd_ack_time" = NULL WHERE idx = ?',
-                                (norm_val, cmd_time_ms, SCDFE_D_CTRL_STATUS_PENDING, idx),
-                            )
-                            results[i] = (
-                                True,
-                                "pending",
-                                f"已写入 scdfe_d ({tbl}.{col}, RTU {rtu_live}:{pnt_live}) 待回执",
-                                pt,
-                                cmd_time_ms,
-                            )
-                        conn.commit()
-                    except BaseException:
+                        conn = _sqlite_rw_connect(self.scada_db, timeout=10.0)
                         try:
-                            conn.rollback()
-                        except sqlite3.Error:
-                            pass
-                        raise
-                    finally:
-                        conn.close()
-                except sqlite3.Error as exc:
-                    for i, _dt, _dn, pt, _nv in db_tasks:
-                        if results[i] is None:
-                            results[i] = (False, "failed", f"写入 scdfe_d 控制列失败: {exc}", pt, None)
+                            conn.execute("BEGIN IMMEDIATE")
+                            now_base_ms = int(round(time.time() * 1000))
+                            for i, _dt, dev_name, pt, norm_val in db_tasks:
+                                tbl = pt.scdfe_table
+                                col = pt.scdfe_col
+                                idx = int(pt.scdfe_idx)
+                                row = conn.execute(
+                                    f'SELECT "{col}_cmd_time", "{col}_cmd_rtu", "{col}_cmd_pnt", "{col}_cmd_notuse" '
+                                    f'FROM "{tbl}" WHERE idx = ?',
+                                    (idx,),
+                                ).fetchone()
+                                if row is None:
+                                    batch_results[i] = (
+                                        False,
+                                        "unconfigured",
+                                        f"scdfe_d 表 {tbl} 中未找到 idx={idx}({dev_name})",
+                                        pt,
+                                        None,
+                                    )
+                                    continue
+                                rtu_live = _parse_positive_int(row[f"{col}_cmd_rtu"])
+                                pnt_live = _parse_positive_int(row[f"{col}_cmd_pnt"])
+                                notuse_live = _int_or_default(row[f"{col}_cmd_notuse"], 0)
+                                if rtu_live is None or pnt_live is None:
+                                    batch_results[i] = (
+                                        False,
+                                        "unconfigured",
+                                        f"scdfe_d 控制点 {tbl}.{dev_name}.{col} 未配置有效 RTU/点号",
+                                        pt,
+                                        None,
+                                    )
+                                    continue
+                                if notuse_live:
+                                    batch_results[i] = (
+                                        False,
+                                        "disabled",
+                                        f"scdfe_d 控制点 {tbl}.{dev_name}.{col} 已禁用闭锁",
+                                        pt,
+                                        None,
+                                    )
+                                    continue
+                                prev_time = _int_or_default(row[f"{col}_cmd_time"], 0)
+                                cmd_time_ms = max(now_base_ms, prev_time + 1)
+                                conn.execute(
+                                    f'UPDATE "{tbl}" SET "{col}" = ?, "{col}_cmd_time" = ?, '
+                                    f'"{col}_cmd_status" = ?, "{col}_cmd_ack_time" = NULL WHERE idx = ?',
+                                    (norm_val, cmd_time_ms, SCDFE_D_CTRL_STATUS_PENDING, idx),
+                                )
+                                batch_results[i] = (
+                                    True,
+                                    "pending",
+                                    f"已写入 scdfe_d ({tbl}.{col}, RTU {rtu_live}:{pnt_live}) 待回执",
+                                    pt,
+                                    cmd_time_ms,
+                                )
+                            conn.commit()
+                            for i, res_item in batch_results.items():
+                                results[i] = res_item
+                            break
+                        except BaseException:
+                            try:
+                                conn.rollback()
+                            except sqlite3.Error:
+                                pass
+                            raise
+                        finally:
+                            conn.close()
+                    except sqlite3.OperationalError as exc:
+                        if _is_sqlite_busy_error(exc) and attempt < max_attempts - 1:
+                            time.sleep(min(0.4, base_delay * (2**attempt)))
+                            continue
+                        for i, _dt, _dn, pt, _nv in db_tasks:
+                            if results[i] is None:
+                                results[i] = (False, "failed", f"写入 scdfe_d 控制列失败: {exc}", pt, None)
+                        break
+                    except sqlite3.Error as exc:
+                        for i, _dt, _dn, pt, _nv in db_tasks:
+                            if results[i] is None:
+                                results[i] = (False, "failed", f"写入 scdfe_d 控制列失败: {exc}", pt, None)
+                        break
 
         return [
             r if r is not None else (False, "failed", "未知下发异常", None, None)
