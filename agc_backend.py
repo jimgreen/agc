@@ -108,12 +108,16 @@ def main(argv=None) -> int:
             flush=True,
         )
         while not stop_flag:
-            res = service.run_control_cycle(trigger="auto")
-            latest = res.get("latest") or {}
-            print(
-                f"[AGC Backend] 周期 #{res.get('cycle')} | {latest.get('summary_text', '')}",
-                flush=True,
-            )
+            try:
+                res = service.run_control_cycle(trigger="auto")
+                latest = res.get("latest") or {}
+                print(
+                    f"[AGC Backend] 周期 #{res.get('cycle')} | {latest.get('summary_text', '')}",
+                    flush=True,
+                )
+            except Exception as exc:
+                service.runtime_log.log_throttled("agc_backend:loop", "ERROR", "backend", "loop_cycle_failed", "AGC 独立后台主循环控制周期异常", cooldown_sec=30.0, exc=exc)
+                print(f"[AGC Backend] 周期执行异常：{exc}", flush=True)
             wait_s = max(1.0, float(service.settings.interval_seconds))
             deadline = time.monotonic() + wait_s
             while not stop_flag and time.monotonic() < deadline:

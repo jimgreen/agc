@@ -707,6 +707,58 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                     )
                     return
 
+                if path in {"/runtime-logs", "/runtime-logs.html"}:
+                    from runtime_log import render_runtime_log_viewer_html
+                    html_bytes = render_runtime_log_viewer_html(
+                        module_title="AGC 运行日志文件 (.log)",
+                        api_prefix="/api/runtime-file-logs",
+                        back_url="/",
+                    ).encode("utf-8")
+                    self._send_bytes(HTTPStatus.OK, html_bytes, "text/html; charset=utf-8", cache_control="no-store")
+                    return
+
+                if path == "/api/runtime-file-logs/files":
+                    self._send_json(service.runtime_log.list_files(
+                        date_str=(qs.get("date") or [""])[0],
+                        name_filter=(qs.get("name") or [""])[0],
+                    ))
+                    return
+
+                if path == "/api/runtime-file-logs/read":
+                    lim = _parse_int(qs, "limit", 500)
+                    try:
+                        self._send_json(service.runtime_log.read_logs(
+                            file_name=(qs.get("file") or [""])[0],
+                            date_str=(qs.get("date") or [""])[0],
+                            name_filter=(qs.get("name") or [""])[0],
+                            level=(qs.get("level") or [""])[0],
+                            log_type=(qs.get("type") or [""])[0],
+                            keyword=(qs.get("keyword") or [""])[0],
+                            limit=lim,
+                            order=(qs.get("order") or ["desc"])[0],
+                        ))
+                    except FileNotFoundError as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.NOT_FOUND)
+                    return
+
+                if path == "/api/runtime-file-logs/download":
+                    try:
+                        fpath = service.runtime_log.resolve_file_path((qs.get("file") or [""])[0])
+                        self._send_bytes(
+                            HTTPStatus.OK,
+                            fpath.read_bytes(),
+                            "text/plain; charset=utf-8",
+                            cache_control="no-store",
+                            content_disposition=f'attachment; filename="{fpath.name}"',
+                        )
+                    except FileNotFoundError as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.NOT_FOUND)
+                    return
+
+                if path == "/api/runtime-file-logs/config":
+                    self._send_json(service.runtime_log.get_config())
+                    return
+
                 if path == "/api/runtime-logs":
                     page = _parse_int(qs, "page", 1)
                     page_size = _parse_int(qs, "page_size", 20)
@@ -767,6 +819,26 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
             except ValueError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
             except Exception as exc:
+                service.runtime_log.log_throttled(f"http_get:{path}", "ERROR", "http", "get_500", f"GET {path} 服务端内部异常", cooldown_sec=15.0, exc=exc)
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+        def do_PUT(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            path = parsed.path
+            try:
+                body = self._read_json_body()
+                if path == "/api/runtime-file-logs/config":
+                    if "retention_days" not in body:
+                        raise ValueError("缺少 retention_days 参数")
+                    self._send_json(service.runtime_log.set_retention_days(body["retention_days"]))
+                    return
+                self._send_json({"ok": False, "error": f"未知接口: {path}"}, HTTPStatus.NOT_FOUND)
+            except _CLIENT_DISCONNECT_ERRORS:
+                return
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                service.runtime_log.log_throttled(f"http_put:{path}", "ERROR", "http", "put_500", f"PUT {path} 服务端内部异常", cooldown_sec=15.0, exc=exc)
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
         def do_POST(self) -> None:  # noqa: N802
@@ -930,6 +1002,10 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
                     self._send_json(res)
                     return
 
+                if path == "/api/runtime-file-logs/cleanup":
+                    self._send_json(service.runtime_log.cleanup_expired(force=True))
+                    return
+
                 if path == "/api/runtime-logs/clear":
                     deleted = service.store.clear_runtime_logs()
                     self._send_json({"ok": True, "deleted": deleted})
@@ -1015,6 +1091,7 @@ def make_handler(service: AGCRealtimeService, static_dir: Path = HMI_DIR):
             except (ValueError, OverflowError) as exc:
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
             except Exception as exc:
+                service.runtime_log.log_throttled(f"http_post:{path}", "ERROR", "http", "post_500", f"POST {path} 服务端内部异常", cooldown_sec=15.0, exc=exc)
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
     return AGCHttpHandler

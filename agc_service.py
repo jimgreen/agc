@@ -282,6 +282,8 @@ class AGCRealtimeService:
             scene=scene,
         )
         self.store = AGCRealtimeStore(paths.agc_db, workspace=workspace, runtime=runtime, scene=scene)
+        from runtime_log import DailyRuntimeLogger
+        self.runtime_log = DailyRuntimeLogger(Path(paths.agc_db).resolve().parent / "logs", module="agc", env_prefix="AGC")
         self.lock = threading.RLock()
         self._cycle_lock = threading.RLock()
         self.started_at = _now_iso()
@@ -356,7 +358,9 @@ class AGCRealtimeService:
             merged = base.updated(dict(raw_params))
             merged.validate()
             return merged
-        except Exception:
+        except Exception as exc:
+            if hasattr(self, "runtime_log"):
+                self.runtime_log.log("WARNING", "config", "settings_fallback", "持久化控制参数校验失败，已回退默认参数", exc=exc)
             return base
 
     def _pending_ack_count(self) -> int:
@@ -501,6 +505,15 @@ class AGCRealtimeService:
                 thr = max(1, int(bcfg.get("ack_fail_alarm_threshold", 5)))
                 if fail_cnt >= thr:
                     self._channel_alarm_text = f"scdfe_d 通道连续 {fail_cnt} 次回执异常（最近：{final_status}）"
+                    self.runtime_log.log_throttled(
+                        "agc:channel_guard_threshold",
+                        "ERROR" if bool(bcfg.get("ack_fail_auto_open_loop", False)) else "WARNING",
+                        "channel_guard",
+                        "ack_failure_threshold",
+                        self._channel_alarm_text,
+                        cooldown_sec=30.0,
+                        details={"fail_cnt": fail_cnt, "threshold": thr, "loop_mode": self.loop_mode},
+                    )
                     if bool(bcfg.get("ack_fail_auto_open_loop", False)) and self.loop_mode == "closed":
                         self.loop_mode = "open"
                         self._status_text = f"四遥通道连续 {fail_cnt} 次异常，已自动退回开环保护"
@@ -523,8 +536,8 @@ class AGCRealtimeService:
                         result="自动退开环",
                         summary=f"连续 {fail_cnt} 次回执异常触发保护",
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.runtime_log.log("ERROR", "channel_guard", "open_loop_persist_failed", "自动退开环保护写库失败", exc=exc)
 
         if log_event:
             is_ok = final_status == "dispatched"
@@ -560,7 +573,9 @@ class AGCRealtimeService:
 
             try:
                 states = self.adapter.read_scdfe_d_command_states(list(pending_items.keys()))
-            except Exception:
+                self.runtime_log.clear_throttle("agc:ack_watcher_read", "scdfe_d 指令回执轮询已恢复正常", log_type="channel_guard", event="ack_read_recovered")
+            except Exception as exc:
+                self.runtime_log.log_throttled("agc:ack_watcher_read", "ERROR", "channel_guard", "ack_read_failed", "轮询 scdfe_d.db 指令回执状态失败", cooldown_sec=30.0, exc=exc)
                 states = {}
 
             now_mono = time.monotonic()
@@ -655,8 +670,8 @@ class AGCRealtimeService:
                         result="异常",
                         summary=f"后台周期执行异常: {exc}",
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self.runtime_log.log_throttled("agc:bg_refresh_cfg", "WARNING", "backend", "bg_loop_cfg_error", "后台控制循环读取刷新周期异常", cooldown_sec=60.0, exc=exc)
                 refresh_sec = 2.0
             self._stop_event.wait(timeout=refresh_sec)
 
@@ -845,7 +860,8 @@ class AGCRealtimeService:
             if self._topology_ctx is None:
                 try:
                     self._topology_ctx = prepare_resource_topology_static_context(snapshot)
-                except Exception:
+                except Exception as exc:
+                    self.runtime_log.log_throttled("agc:topology_ctx", "WARNING", "telemetry", "topology_build_failed", "构建静态资源拓扑上下文失败", cooldown_sec=120.0, exc=exc)
                     self._topology_ctx = None
             if self._env_override.get("enabled"):
                 coupling = compute_antarctic_coupling(raw_env, self._env_override, base_load_kw=raw_load)
@@ -853,6 +869,10 @@ class AGCRealtimeService:
             self._last_snapshot = snapshot
             self._last_age_seconds = age_seconds
             self._last_scada_error = err
+            if err:
+                self.runtime_log.log_throttled("agc:scada_error", "ERROR", "telemetry", "scada_read_error", f"读取实时库快照异常：{err}", cooldown_sec=60.0)
+            else:
+                self.runtime_log.clear_throttle("agc:scada_error", "实时库快照读取已恢复正常", log_type="telemetry", event="scada_read_recovered")
             for m in snapshot.get("measurements", {}).get("scada", []):
                 if int(m.get("valid", 0)) != 1 or m.get("value") is None:
                     continue
@@ -1124,7 +1144,32 @@ class AGCRealtimeService:
         dispatched_fail = sum(
             1 for r in dispatch_results if r["status"] in {"failed", "disabled", "unconfigured", "timeout"}
         )
-        level = "warn" if (dispatched_fail > 0 or stale_blocked or dq.get("status") != "ok") else "info"
+        plan_warnings = [str(w) for w in (plan.get("warnings") or []) if str(w).strip()]
+        metrics_map = plan.get("metrics") or {}
+        all_opt_ok = bool(metrics_map.get("optimizationAllSuccess", True))
+        if not all_opt_ok:
+            level = "error"
+        elif dispatched_fail > 0 or stale_blocked or dq.get("status") != "ok" or plan_warnings:
+            level = "warn"
+        else:
+            level = "info"
+        if not all_opt_ok or plan_warnings or dispatched_fail > 0 or stale_blocked or dq.get("status") != "ok":
+            warn_preview = " ; ".join(plan_warnings[:4]) if plan_warnings else summary_line
+            self.runtime_log.log_throttled(
+                f"agc:cycle:{level}:{warn_preview[:100]}",
+                "ERROR" if level == "error" else "WARNING",
+                "optimizer" if (not all_opt_ok or plan_warnings) else "control",
+                "opt_failed" if not all_opt_ok else "cycle_warning",
+                f"控制周期 #{cycle}（{trigger}）告警：{warn_preview}",
+                cooldown_sec=30.0,
+                details={
+                    "cycle": cycle,
+                    "opt_ok": all_opt_ok,
+                    "dispatched_fail": dispatched_fail,
+                    "stale_blocked": stale_blocked,
+                    "dq": dq.get("status"),
+                },
+            )
         trigger_cn = "自动周期" if trigger == "auto" else "单次计算"
         mode_cn = "闭环" if loop_mode == "closed" else "开环"
         dispatch_brief = (
@@ -1132,13 +1177,16 @@ class AGCRealtimeService:
             if dispatched_pending > 0
             else f"下发成功 {dispatched_ok}，失败 {dispatched_fail}"
         )
+        detail_lines = [str(line) for line in decision_detail]
+        if plan_warnings:
+            detail_lines.append("【优化/运行告警】" + "；".join(plan_warnings))
         self.store.append_control_log(
             level=level,
             event_type=trigger,
             cycle=cycle,
             subject=f"周期 #{cycle}（{trigger_cn} · {mode_cn}）",
             summary=f"{summary_line}｜{dispatch_brief}",
-            detail="\n".join(str(line) for line in decision_detail),
+            detail="\n".join(detail_lines),
         )
 
         with self.lock:
