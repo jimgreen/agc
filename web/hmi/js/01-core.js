@@ -546,6 +546,29 @@ function drawLineChart(canvas, { labels = [], series = [], leftUnit = "kW", righ
   }
 }
 
+/**
+ * 按画布实际字体宽度裁剪文本，仅在超出可用宽度时于末尾附加省略号。
+ */
+function truncateCanvasText(ctx, text, maxW) {
+  const str = String(text ?? "");
+  if (!str || maxW <= 0) return "";
+  if (ctx.measureText(str).width <= maxW) return str;
+  const ellipsis = "…";
+  const ellW = ctx.measureText(ellipsis).width;
+  if (ellW > maxW) return "";
+  let lo = 0;
+  let hi = str.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (ctx.measureText(str.slice(0, mid)).width + ellW <= maxW) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo > 0 ? `${str.slice(0, lo)}${ellipsis}` : ellipsis;
+}
+
 function drawChartHover(canvas, idx) {
   const meta = canvas._chartRenderMeta;
   if (!meta) return;
@@ -563,7 +586,8 @@ function drawChartHover(canvas, idx) {
   ctx.stroke();
   ctx.restore();
 
-  const lines = [labels[idx]];
+  const titleText = String(labels[idx] ?? "");
+  const rows = [];
   series.forEach((s, i) => {
     const val = s.values[idx];
     if (val !== null && val !== undefined && Number.isFinite(Number(val))) {
@@ -573,17 +597,40 @@ function drawChartHover(canvas, idx) {
       ctx.beginPath();
       ctx.arc(x, y, 3.5, 0, Math.PI * 2);
       ctx.fill();
-      lines.push({ label: s.label, val: `${Number(val).toFixed(2)} ${s.unit || ""}`.trim(), color });
+      rows.push({
+        label: String(s.label ?? ""),
+        val: `${Number(val).toFixed(2)} ${s.unit || ""}`.trim(),
+        color,
+      });
     }
   });
 
-  ctx.font = "12px 'JetBrains Mono', Consolas, monospace";
-  const boxW = Math.min(260, Math.max(142, ...lines.map((l) => ctx.measureText(typeof l === "string" ? l : `${l.label}: ${l.val}`).width + 28)));
-  const boxH = 16 + lines.length * 18;
-  const bx = x + 12 + boxW > padL + plotW ? Math.max(padL + 4, x - boxW - 12) : x + 12;
-  const by = padT + 8;
-
   ctx.save();
+  ctx.font = "12px 'JetBrains Mono', Consolas, monospace";
+  const titleW = ctx.measureText(titleText).width + 18;
+  const measuredRows = rows.map((row) => {
+    const labelW = ctx.measureText(row.label).width;
+    const valW = ctx.measureText(row.val).width;
+    // 左边距+色点占 20px，名称与数值安全间距 14px，右侧留白 9px
+    const rowNaturalW = 20 + labelW + 14 + valW + 9;
+    return { ...row, labelW, valW, rowNaturalW };
+  });
+  const naturalW = Math.ceil(Math.max(titleW, ...measuredRows.map((r) => r.rowNaturalW)));
+  const maxBoxW = Math.max(140, Math.floor(plotW - 12));
+  const boxW = Math.min(maxBoxW, Math.max(142, naturalW));
+  const boxH = 16 + (1 + measuredRows.length) * 18;
+
+  // 水平智能翻转并严格钳位在绘图区安全边界内
+  const rawBx = x + 12 + boxW > padL + plotW - 4 ? x - boxW - 12 : x + 12;
+  const minBx = padL + 4;
+  const maxBx = Math.max(minBx, padL + plotW - boxW - 4);
+  const bx = Math.max(minBx, Math.min(maxBx, rawBx));
+
+  // 纵向防底部越界
+  const minBy = padT + 4;
+  const maxBy = Math.max(minBy, padT + plotH - boxH - 4);
+  const by = Math.max(minBy, Math.min(maxBy, padT + 8));
+
   drawRoundedRect(ctx, bx, by, boxW, boxH, 9);
   ctx.fillStyle = pal.labelBg;
   ctx.fill();
@@ -592,22 +639,24 @@ function drawChartHover(canvas, idx) {
   ctx.stroke();
 
   ctx.textBaseline = "top";
-  lines.forEach((line, i) => {
-    const ly = by + 8 + i * 18;
-    if (typeof line === "string") {
-      ctx.fillStyle = pal.textPrimary;
-      ctx.textAlign = "left";
-      ctx.fillText(line, bx + 9, ly);
-    } else {
-      ctx.fillStyle = line.color;
-      ctx.fillRect(bx + 9, ly + 4, 6, 6);
-      ctx.fillStyle = pal.text;
-      ctx.textAlign = "left";
-      ctx.fillText(line.label, bx + 20, ly);
-      ctx.fillStyle = pal.textPrimary;
-      ctx.textAlign = "right";
-      ctx.fillText(line.val, bx + boxW - 9, ly);
-    }
+  // 标题行
+  ctx.fillStyle = pal.textPrimary;
+  ctx.textAlign = "left";
+  ctx.fillText(truncateCanvasText(ctx, titleText, boxW - 18), bx + 9, by + 8);
+
+  // 数据行：右侧数值 100% 完整绘制，左侧名称仅超宽时省略
+  measuredRows.forEach((row, i) => {
+    const ly = by + 8 + (i + 1) * 18;
+    ctx.fillStyle = row.color;
+    ctx.fillRect(bx + 9, ly + 4, 6, 6);
+    ctx.fillStyle = pal.textPrimary;
+    ctx.textAlign = "right";
+    ctx.fillText(row.val, bx + boxW - 9, ly);
+
+    const availLabelW = boxW - 20 - 12 - row.valW - 10;
+    ctx.fillStyle = pal.text;
+    ctx.textAlign = "left";
+    ctx.fillText(truncateCanvasText(ctx, row.label, availLabelW), bx + 20, ly);
   });
   ctx.restore();
 }
