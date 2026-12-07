@@ -93,8 +93,8 @@ def _build_fixture_env(root: Path) -> dict[str, Path]:
     scada_dir.mkdir(parents=True)
     agc_dir.mkdir(parents=True)
 
-    e_file = model_dir / "qinling.e"
-    svg_file = model_dir / "qinling.svg"
+    e_file = model_dir / "devices.e"
+    svg_file = model_dir / "devices.svg"
     e_file.write_text(MINI_MODEL_E, encoding="utf-8")
     svg_file.write_text(MINI_SVG, encoding="utf-8")
 
@@ -137,7 +137,7 @@ def _build_fixture_env(root: Path) -> dict[str, Path]:
     return {
         "model_db": model_dir / "missing_devices.db",  # 触发 .e 回退加载
         "scada_db": scada_db,
-        "svg_path": e_file,  # 传 .e 应自动关联 qinling.svg
+        "svg_path": e_file,  # 传 .e 应自动关联 devices.svg
         "agc_db": agc_dir / "agc.db",
     }
 
@@ -151,8 +151,15 @@ class AGCRealtimeSystemTests(unittest.TestCase):
     def test_resolve_svg_from_e_path(self):
         svg_file, e_file = resolve_svg_file(self.env["svg_path"])
         self.assertIsNotNone(svg_file)
-        self.assertEqual(svg_file.name, "qinling.svg")
-        self.assertEqual(e_file.name, "qinling.e")
+        self.assertEqual(svg_file.name, "devices.svg")
+        self.assertEqual(e_file.name, "devices.e")
+
+        # 兼容传入旧名 .e 时回退关联同目录 devices.svg
+        legacy_e = self.env["svg_path"].with_name("qinling.e")
+        legacy_e.write_text(MINI_MODEL_E, encoding="utf-8")
+        fb_svg, fb_e = resolve_svg_file(legacy_e)
+        self.assertEqual(fb_svg.name, "devices.svg")
+        self.assertEqual(fb_e.name, "qinling.e")
 
     def test_realtime_database_registers_rtdb_catalog(self):
         path, conn = open_realtime_database(self.env["agc_db"])

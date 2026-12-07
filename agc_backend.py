@@ -6,7 +6,7 @@
 
 示例：
     python agc_backend.py --once
-    python agc_backend.py --workspace ../workspace --scene realtime/qinling --once
+    python agc_backend.py --workspace ../workspace --scene qinling/realtime --once
     python agc_backend.py --loop --mode open --interval 2
 """
 

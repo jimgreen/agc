@@ -5,7 +5,7 @@
    构造 AGC 算法引擎与 Web HMI 所需的标准模型定义与设备列表。
 2. 只读轮询 ``scdfe_d.db``（WAL 友好），实时采集交直流发电、储能 SOC、负荷、
    变流器、氢能系统、断路器与气象量（风速、辐照度），生成标准快照与测点列表。
-3. 解析 SVG 接线图路径（传入 ``qinling.e`` 时自动关联同目录 ``qinling.svg``）。
+3. 解析 SVG 接线图路径（优先匹配 ``devices.svg``，传入 ``devices.e`` 等 ``.e`` 文件时自动关联同目录 ``.svg``）。
 4. 直接面向 ``scdfe_d.db`` 设备宽表控制列读取四遥控制点、直写 YT/YK 控制设定值，
    并供独立回执监听线程批量只读查询 ``*_cmd_status / *_cmd_ack_time``，不直接与 ``scdfe_c`` 交互。
 """
@@ -160,8 +160,9 @@ def _sqlite_ro_connect(path: Path, timeout: float = 5.0) -> sqlite3.Connection:
 def resolve_svg_file(svg_or_e_path: str | Path) -> Tuple[Optional[Path], Optional[Path]]:
     """解析接线图 SVG 路径与关联的 .e 模型文件路径。
 
-    若用户传入的是 ``qinling.e``，自动在同目录寻找同名 ``qinling.svg``；
-    若传入 ``.svg``，同时记录同目录同名 ``.e``（若存在）。
+    若用户传入的是 ``devices.e``（或旧名 ``<scene>.e``），自动在同目录优先寻找同名 ``.svg``，
+    缺失时回退匹配同目录 ``devices.svg``；
+    若传入 ``.svg``，同时记录同目录同名 ``.e``（缺失时回退同目录 ``devices.e`` 或首个有效 ``*.e``）。
     """
     raw = Path(svg_or_e_path)
     svg_path: Optional[Path] = None
@@ -170,27 +171,43 @@ def resolve_svg_file(svg_or_e_path: str | Path) -> Tuple[Optional[Path], Optiona
     if suffix == ".svg":
         if raw.is_file():
             svg_path = raw
+        elif (raw.parent / "devices.svg").is_file():
+            svg_path = raw.parent / "devices.svg"
         candidate_e = raw.with_suffix(".e")
         if candidate_e.is_file():
             e_path = candidate_e
+        elif (raw.parent / "devices.e").is_file():
+            e_path = raw.parent / "devices.e"
+        elif raw.parent.is_dir():
+            e_candidates = sorted(
+                p for p in raw.parent.glob("*.e") if p.is_file() and p.name.lower() != "dev_ctrl.e"
+            )
+            if e_candidates:
+                e_path = e_candidates[0]
     elif suffix == ".e":
         if raw.is_file():
             e_path = raw
         candidate_svg = raw.with_suffix(".svg")
         if candidate_svg.is_file():
             svg_path = candidate_svg
+        elif (raw.parent / "devices.svg").is_file():
+            svg_path = raw.parent / "devices.svg"
     else:
         if raw.is_file():
             svg_path = raw
         elif raw.with_suffix(".svg").is_file():
             svg_path = raw.with_suffix(".svg")
+        elif (raw.parent / "devices.svg").is_file():
+            svg_path = raw.parent / "devices.svg"
         if raw.with_suffix(".e").is_file():
             e_path = raw.with_suffix(".e")
+        elif (raw.parent / "devices.e").is_file():
+            e_path = raw.parent / "devices.e"
     return svg_path, e_path
 
 
 def _parse_e_file_tables(e_path: Path) -> Dict[str, List[Dict[str, Any]]]:
-    """轻量解析标准 E-file（如 qinling.e）为表行字典，用作数据库缺失时的回退。"""
+    """轻量解析标准 E-file（如 devices.e）为表行字典，用作数据库缺失时的回退。"""
     tables: Dict[str, List[Dict[str, Any]]] = {}
     if not e_path.is_file():
         return tables

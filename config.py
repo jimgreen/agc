@@ -4,7 +4,7 @@
 1. 【公共标准段】与全平台各模块格式完全一致，管理 ``WORKSPACE``、``RUNTIME``、``SCENE``、
    ``HOST``、``PORT`` 与多服务 ``PORTS``（``web`` / ``mcp``）；
 2. 【模块专有扩展段】保留 AGC 既有的 ``ScenePaths``、``resolve_workspace_root()``、
-   ``resolve_scene_paths()``、``add_workspace_scene_args()`` 及多段 ``scene="realtime/qinling"`` 兼容。
+   ``resolve_scene_paths()``、``add_workspace_scene_args()`` 及多段 ``scene="qinling/realtime"`` 兼容。
 """
 
 from __future__ import annotations
@@ -169,18 +169,27 @@ class BaseRuntimeConfig:
         return self.ports_dict.get(key, self.port)
 
     @property
-    def runtime_dir(self) -> Path:
-        return self.workspace / self.runtime if self.runtime else self.workspace
-
-    @property
-    def scene_dir(self) -> Path:
-        base = self.runtime_dir
-        target = Path(os.path.abspath(base / self.scene)) if self.scene else base
+    def scene_root_dir(self) -> Path:
+        target = Path(os.path.abspath(self.workspace / self.scene)) if self.scene else self.workspace
         try:
             target.relative_to(self.workspace)
         except ValueError as exc:
             raise ValueError(f"scene 路径不能超出 workspace 根目录：{self.scene!r}") from exc
         return target
+
+    @property
+    def runtime_dir(self) -> Path:
+        base = self.scene_root_dir
+        target = Path(os.path.abspath(base / self.runtime)) if self.runtime else base
+        try:
+            target.relative_to(self.workspace)
+        except ValueError as exc:
+            raise ValueError(f"runtime 路径不能超出 workspace 根目录：{self.runtime!r}") from exc
+        return target
+
+    @property
+    def scene_dir(self) -> Path:
+        return self.runtime_dir
 
     @property
     def sqldb_dir(self) -> Path:
@@ -246,28 +255,28 @@ def resolve_workspace_root(
 ) -> tuple[Path, str]:
     """解析最终生效的场景根目录路径与规范化场景路径：``(scene_root, active_scene)``。
 
-    同时兼容三段式（``runtime="realtime", scene="qinling"``）与旧两段式多级场景
-    （``scene="simulation/qinling"`` 或显式 ``scene=""`` 直连工作区根）。
+    同时兼容三段式（``scene="qinling", runtime="realtime"`` -> ``qinling/realtime``）与多级场景
+    （``scene="qinling/simulation"`` 或显式 ``scene=""`` 直连工作区根）。
     """
     workspace_root = get_workspace(workspace, root=root)
     if runtime is not None:
         rt_norm = normalize_subpath(runtime, field_name="runtime")
         sc_norm = normalize_scene(scene) if scene is not None else get_scene()
-        combined = "/".join(part for part in (rt_norm, sc_norm) if part)
+        combined = "/".join(part for part in (sc_norm, rt_norm) if part)
     elif scene is not None:
         sc_norm = normalize_scene(scene)
         if not sc_norm or "/" in sc_norm:
             combined = sc_norm
         else:
             rt_norm = get_runtime()
-            combined = "/".join(part for part in (rt_norm, sc_norm) if part)
+            combined = "/".join(part for part in (sc_norm, rt_norm) if part)
     else:
         rt_norm = get_runtime()
         sc_norm = get_scene()
         if "/" in sc_norm or not rt_norm:
             combined = sc_norm
         else:
-            combined = "/".join(part for part in (rt_norm, sc_norm) if part)
+            combined = "/".join(part for part in (sc_norm, rt_norm) if part)
 
     if not combined:
         return workspace_root, ""
@@ -280,33 +289,63 @@ def resolve_workspace_root(
 
 
 def _discover_scene_model_paths(scene_root: Path, active_scene: str) -> tuple[Path, Path]:
-    """根据场景根目录推导默认 ``(svg_path, model_file)``。"""
-    leaf = PurePosixPath(active_scene).name if active_scene else scene_root.name
-    if not leaf:
-        leaf = "model"
-    model_dir = scene_root / "model"
-    expected_e = model_dir / f"{leaf}.e"
-    expected_svg = model_dir / f"{leaf}.svg"
+    """根据场景根目录推导默认 ``(svg_path, model_file)``。
 
-    model_file = expected_e
-    if not expected_e.is_file() and model_dir.is_dir():
-        e_candidates = sorted(
-            p for p in model_dir.glob("*.e") if p.is_file() and p.name.lower() != "dev_ctrl.e"
-        )
-        if e_candidates:
-            model_file = e_candidates[0]
-
-    if expected_e.is_file():
-        svg_path = expected_e
-    elif expected_svg.is_file():
-        svg_path = expected_svg
-    elif model_file.is_file():
-        svg_path = model_file
-    elif model_dir.is_dir():
-        svg_candidates = sorted(p for p in model_dir.glob("*.svg") if p.is_file())
-        svg_path = svg_candidates[0] if svg_candidates else expected_e
+    优先匹配标准命名 ``devices.svg`` / ``devices.e``，缺失时依次回退至
+    ``<scene>.svg`` / ``<scene>.e`` 与目录内首个 ``*.svg`` / ``*.e``（排除 ``dev_ctrl.e``）。
+    """
+    scene_candidates: list[str] = []
+    if active_scene:
+        parts = [p for p in active_scene.replace("\\", "/").split("/") if p]
+        if parts:
+            scene_candidates.append(parts[0])
+            if parts[-1] not in scene_candidates:
+                scene_candidates.append(parts[-1])
     else:
-        svg_path = expected_e
+        if scene_root.name.lower() in {"realtime", "simulation"} and scene_root.parent.name:
+            scene_candidates.append(scene_root.parent.name)
+        if scene_root.name and scene_root.name not in scene_candidates:
+            scene_candidates.append(scene_root.name)
+
+    model_dir = scene_root / "model"
+    default_e = model_dir / "devices.e"
+    default_svg = model_dir / "devices.svg"
+
+    # 1. 解析默认模型 .e 文件：优先 devices.e -> <scene>.e -> 首个非 dev_ctrl.e 的 *.e
+    model_file: Path | None = None
+    if default_e.is_file():
+        model_file = default_e
+    else:
+        for name in scene_candidates:
+            cand = model_dir / f"{name}.e"
+            if cand.is_file():
+                model_file = cand
+                break
+        if model_file is None and model_dir.is_dir():
+            e_candidates = sorted(
+                p for p in model_dir.glob("*.e") if p.is_file() and p.name.lower() != "dev_ctrl.e"
+            )
+            if e_candidates:
+                model_file = e_candidates[0]
+    if model_file is None:
+        model_file = default_e
+
+    # 2. 解析默认接线图路径：优先 devices.svg -> <scene>.svg -> 首个 *.svg -> 已存在的 model_file -> devices.svg
+    svg_path: Path | None = None
+    if default_svg.is_file():
+        svg_path = default_svg
+    else:
+        for name in scene_candidates:
+            cand = model_dir / f"{name}.svg"
+            if cand.is_file():
+                svg_path = cand
+                break
+        if svg_path is None and model_dir.is_dir():
+            svg_candidates = sorted(p for p in model_dir.glob("*.svg") if p.is_file())
+            if svg_candidates:
+                svg_path = svg_candidates[0]
+    if svg_path is None:
+        svg_path = model_file if model_file.is_file() else default_svg
 
     return svg_path, model_file
 

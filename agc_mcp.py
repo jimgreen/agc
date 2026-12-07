@@ -1827,7 +1827,7 @@ class AGCMcpServer:
             module="ctrl",
             action="reload_model",
             title="热重载电网模型与点表",
-            description="重新加载本地模型库（devices.db）、接线图（qinling.svg）与四遥控制点表映射。",
+            description="重新加载本地模型库（devices.db）、接线图（devices.svg）与四遥控制点表映射。",
             risk_level="write_config",
             input_schema={"type": "object", "properties": {}, "additionalProperties": False},
             handler=lambda _args: b.control_action("reload_model"),

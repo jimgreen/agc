@@ -1359,8 +1359,8 @@ def _maybe_daemonize(
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="AGC Web HMI server")
     add_config_arguments(parser, service="web", include_server=True)
-    parser.add_argument("--model", default=None, help="模型 .e 文件路径（未指定时按 workspace/runtime/scene 或默认模型解析）")
-    parser.add_argument("--agc-db", default=None, help="AGC 数据库路径（未指定时按 workspace/runtime/scene 推导）")
+    parser.add_argument("--model", default=None, help="模型 .e 文件路径（未指定时按 workspace/scene/runtime 或默认模型解析）")
+    parser.add_argument("--agc-db", default=None, help="AGC 数据库路径（未指定时按 workspace/scene/runtime 推导）")
     parser.add_argument("--data-dir", default=str(DATA_DIR), help="本地状态数据目录")
     parser.add_argument("--daemon", "--background", dest="daemon", action="store_true", help="强制转入后台脱离终端运行（关闭窗口不退出）")
     parser.add_argument("--foreground", dest="foreground", action="store_true", help="强制留在前台运行（便于控制台调试）")

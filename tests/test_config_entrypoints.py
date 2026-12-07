@@ -31,7 +31,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SAMPLE_MODEL_E = REPO_ROOT / "model_real.e"
 
 
-def _populate_scene_files(scene_root: Path, leaf_name: str) -> dict[str, Path]:
+def _populate_scene_files(scene_root: Path, leaf_name: str = "devices") -> dict[str, Path]:
     """在临时沙箱内构建一个独立的最小可运行场景目录结构。"""
     model_dir = scene_root / "model"
     model_db_dir = scene_root / "sqldb" / "model"
@@ -61,12 +61,12 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
         self.sandbox = Path(self._tmp.name)
 
         self.ws_default = self.sandbox / "ws_from_config"
-        self.scene_default = "realtime/alpha"
-        self.files_default = _populate_scene_files(self.ws_default / "realtime" / "alpha", "alpha")
+        self.scene_default = "alpha/realtime"
+        self.files_default = _populate_scene_files(self.ws_default / "alpha" / "realtime", "devices")
 
         self.ws_cli = self.sandbox / "ws_from_cli"
-        self.scene_cli = "simulation/beta"
-        self.files_cli = _populate_scene_files(self.ws_cli / "simulation" / "beta", "beta")
+        self.scene_cli = "beta/simulation"
+        self.files_cli = _populate_scene_files(self.ws_cli / "beta" / "simulation", "devices")
 
         # 清理可能干扰测试的环境变量，并复位 config 全局锁定状态
         env_clean = {
@@ -83,7 +83,7 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
     def test_config_module_defaults_and_validation(self) -> None:
         self.assertTrue(isinstance(config.WORKSPACE, str) and config.WORKSPACE)
         self.assertTrue(isinstance(config.SCENE, str))
-        self.assertEqual(config.normalize_scene("  realtime\\qinling/ "), "realtime/qinling")
+        self.assertEqual(config.normalize_scene("  qinling\\realtime/ "), "qinling/realtime")
         self.assertEqual(config.normalize_scene(""), "")
         self.assertEqual(config.normalize_scene("."), "")
 
@@ -96,28 +96,37 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
             # 1. 未指定任何参数：严格使用 config.py 配置值
             p_cfg = config.resolve_scene_paths()
             self.assertEqual(p_cfg.workspace_root, self.ws_default.resolve())
-            self.assertEqual(p_cfg.scene, "realtime/alpha")
+            self.assertEqual(p_cfg.scene, "alpha/realtime")
             self.assertEqual(p_cfg.model_db, self.files_default["model_db"].resolve())
             self.assertEqual(p_cfg.scada_db, self.files_default["scada_db"].resolve())
             self.assertEqual(p_cfg.agc_db, self.files_default["agc_db"].resolve())
+            self.assertEqual(p_cfg.svg_path, self.files_default["svg_file"].resolve())
             self.assertEqual(p_cfg.model_file, self.files_default["e_file"].resolve())
 
             # 2. 同时指定 workspace 与 scene：严格使用指定值
             p_cli = config.resolve_scene_paths(workspace=self.ws_cli, scene=self.scene_cli)
             self.assertEqual(p_cli.workspace_root, self.ws_cli.resolve())
-            self.assertEqual(p_cli.scene, "simulation/beta")
+            self.assertEqual(p_cli.scene, "beta/simulation")
             self.assertEqual(p_cli.agc_db, self.files_cli["agc_db"].resolve())
+            self.assertEqual(p_cli.svg_path, self.files_cli["svg_file"].resolve())
             self.assertEqual(p_cli.model_file, self.files_cli["e_file"].resolve())
 
             # 3. 仅指定 scene，未指定 workspace：workspace 取 config.py，scene 取指定值
-            p_mix1 = config.resolve_scene_paths(scene="simulation/gamma")
+            p_mix1 = config.resolve_scene_paths(scene="gamma/simulation")
             self.assertEqual(p_mix1.workspace_root, self.ws_default.resolve())
-            self.assertEqual(p_mix1.scene, "simulation/gamma")
+            self.assertEqual(p_mix1.scene, "gamma/simulation")
 
             # 4. 仅指定 workspace，未指定 scene：workspace 取指定值，scene 取 config.py
             p_mix2 = config.resolve_scene_paths(workspace=self.ws_cli)
             self.assertEqual(p_mix2.workspace_root, self.ws_cli.resolve())
-            self.assertEqual(p_mix2.scene, "realtime/alpha")
+            self.assertEqual(p_mix2.scene, "alpha/realtime")
+
+            # 5. 兼容旧命名 <scene>.svg / <scene>.e 回退
+            legacy_files = _populate_scene_files(self.ws_cli / "legacy" / "realtime", "legacy")
+            p_legacy = config.resolve_scene_paths(workspace=self.ws_cli, runtime="realtime", scene="legacy")
+            self.assertEqual(p_legacy.scene, "legacy/realtime")
+            self.assertEqual(p_legacy.svg_path, legacy_files["svg_file"].resolve())
+            self.assertEqual(p_legacy.model_file, legacy_files["e_file"].resolve())
 
     def test_explicit_workspace_scene_not_hijacked_by_file_env(self) -> None:
         with patch.multiple(config, WORKSPACE=str(self.ws_default), SCENE=self.scene_default), patch.dict(
@@ -168,7 +177,7 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
             )
             try:
                 self.assertEqual(svc_def.workspace_root, self.ws_default.resolve())
-                self.assertEqual(svc_def.scene, "realtime/alpha")
+                self.assertEqual(svc_def.scene, "alpha/realtime")
                 self.assertEqual(svc_def.store.path, self.files_default["agc_db"].resolve())
             finally:
                 httpd_def.server_close()
@@ -198,7 +207,7 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
                     health = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(health["ok"])
                 self.assertEqual(Path(health["workspace"]), self.ws_cli.resolve())
-                self.assertEqual(health["scene"], "simulation/beta")
+                self.assertEqual(health["scene"], "beta/simulation")
                 self.assertEqual(Path(health["agc_db"]), self.files_cli["agc_db"].resolve())
             finally:
                 httpd_ovr.shutdown()
@@ -214,7 +223,7 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
             try:
                 h_def = bridge_def.get_health()
                 self.assertEqual(Path(h_def["workspace"]), self.ws_default.resolve())
-                self.assertEqual(h_def["scene"], "realtime/alpha")
+                self.assertEqual(h_def["scene"], "alpha/realtime")
                 self.assertEqual(Path(h_def["agc_db"]), self.files_default["agc_db"].resolve())
             finally:
                 bridge_def.close()
@@ -228,7 +237,7 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
             try:
                 h_ovr = bridge_ovr.get_health()
                 self.assertEqual(Path(h_ovr["workspace"]), self.ws_cli.resolve())
-                self.assertEqual(h_ovr["scene"], "simulation/beta")
+                self.assertEqual(h_ovr["scene"], "beta/simulation")
                 self.assertEqual(Path(h_ovr["agc_db"]), self.files_cli["agc_db"].resolve())
             finally:
                 bridge_ovr.close()
@@ -241,7 +250,7 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
             self.assertEqual(rc1, 0)
             out1 = json.loads(buf_def.getvalue())
             self.assertEqual(Path(out1["workspace"]), self.ws_default.resolve())
-            self.assertEqual(out1["scene"], "realtime/alpha")
+            self.assertEqual(out1["scene"], "alpha/realtime")
             self.assertEqual(Path(out1["agc_db"]), self.files_default["agc_db"].resolve())
             self.assertFalse(self.files_cli["agc_db"].exists())
 
@@ -253,7 +262,7 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
             self.assertEqual(rc2, 0)
             out2 = json.loads(buf_ovr.getvalue())
             self.assertEqual(Path(out2["workspace"]), self.ws_cli.resolve())
-            self.assertEqual(out2["scene"], "simulation/beta")
+            self.assertEqual(out2["scene"], "beta/simulation")
             self.assertEqual(Path(out2["agc_db"]), self.files_cli["agc_db"].resolve())
             self.assertTrue(self.files_cli["agc_db"].is_file())
 
@@ -262,7 +271,7 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
             args_def = agc_ctrl.build_parser().parse_args(["--ctrl-step", "--ctrl-output", ""])
             model_def, db_def, paths_def = agc_ctrl.resolve_cli_paths(args_def)
             self.assertEqual(paths_def.workspace_root, self.ws_default.resolve())
-            self.assertEqual(paths_def.scene, "realtime/alpha")
+            self.assertEqual(paths_def.scene, "alpha/realtime")
             self.assertEqual(model_def, self.files_default["e_file"].resolve())
 
             log_path = self.sandbox / "ctrl.log"
@@ -334,6 +343,7 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
             self.assertEqual(config.get_workspace(), self.ws_default.resolve())
             self.assertEqual(config.get_runtime(), "sim_rt")
             self.assertEqual(config.get_scene(), "case_dyn")
+            self.assertEqual(config.get_scene_dir(), (self.ws_default / "case_dyn" / "sim_rt").resolve())
             self.assertEqual(config.get_host(), "127.0.0.1")
             self.assertEqual(config.get_port("web"), 19001)
             self.assertEqual(config.get_port("mcp"), 19002)
@@ -419,7 +429,7 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
                 self.assertEqual(srv_web.server_address[0], "127.0.0.1")
                 self.assertEqual(srv_web.server_address[1], free_web)
                 self.assertEqual(svc_web.workspace_root, self.ws_default.resolve())
-                self.assertEqual(svc_web.scene, "realtime/alpha")
+                self.assertEqual(svc_web.scene, "alpha/realtime")
             finally:
                 srv_web.server_close()
                 svc_web.close()
@@ -454,7 +464,7 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
             )
             try:
                 self.assertGreater(srv_rt.server_address[1], 0)
-                self.assertEqual(svc_rt.scene, "simulation/beta")
+                self.assertEqual(svc_rt.scene, "beta/simulation")
                 self.assertEqual(svc_rt.store.path, self.files_cli["agc_db"].resolve())
             finally:
                 srv_rt.server_close()

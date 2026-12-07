@@ -30,7 +30,7 @@ def get_default_db_path(
     *,
     runtime: Optional[str] = None,
 ) -> Path:
-    """按显式 workspace/runtime/scene 或 config.py 配置值动态解析 AGC 数据库路径。"""
+    """按显式 workspace/scene/runtime 或 config.py 配置值动态解析 AGC 数据库路径。"""
     return resolve_scene_paths(workspace=workspace, runtime=runtime, scene=scene).agc_db
 
 
