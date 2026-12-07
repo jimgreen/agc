@@ -1318,18 +1318,59 @@ class AGCHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+def _maybe_daemonize(
+    service_name: str,
+    *,
+    script: Path,
+    argv: List[str],
+    cwd: Path,
+    log_dir: Path,
+    url_hint: str = "",
+) -> tuple[bool, list[str]]:
+    """优先调用上级公共 web_daemon.py，缺失时平滑回退到前台运行。"""
+    import importlib.util
+
+    for candidate in (AGC_DIR.parent / "web_daemon.py", AGC_DIR / "web_daemon.py"):
+        if candidate.is_file():
+            mod_key = "_codex_web_daemon"
+            mod = sys.modules.get(mod_key)
+            cached = getattr(mod, "__file__", None) if mod is not None else None
+            if mod is None or not cached or Path(cached).resolve() != candidate.resolve():
+                spec = importlib.util.spec_from_file_location(mod_key, candidate)
+                if spec is not None and spec.loader is not None:
+                    loaded = importlib.util.module_from_spec(spec)
+                    sys.modules[mod_key] = loaded
+                    spec.loader.exec_module(loaded)
+                    mod = loaded
+            fn = getattr(mod, "maybe_daemonize", None)
+            if callable(fn):
+                return fn(
+                    service_name,
+                    script=script,
+                    argv=argv,
+                    cwd=cwd,
+                    log_dir=log_dir,
+                    url_hint=url_hint,
+                )
+    cleaned = [tok for tok in argv if tok not in {"--daemon", "--background", "--foreground"}]
+    return False, cleaned
+
+
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="AGC Web HMI server")
     add_config_arguments(parser, service="web", include_server=True)
     parser.add_argument("--model", default=None, help="模型 .e 文件路径（未指定时按 workspace/runtime/scene 或默认模型解析）")
     parser.add_argument("--agc-db", default=None, help="AGC 数据库路径（未指定时按 workspace/runtime/scene 推导）")
     parser.add_argument("--data-dir", default=str(DATA_DIR), help="本地状态数据目录")
+    parser.add_argument("--daemon", "--background", dest="daemon", action="store_true", help="强制转入后台脱离终端运行（关闭窗口不退出）")
+    parser.add_argument("--foreground", dest="foreground", action="store_true", help="强制留在前台运行（便于控制台调试）")
     return parser.parse_args(argv)
 
 
 def main(argv: Optional[List[str]] = None) -> None:
     global STATE
-    args = parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = parse_args(raw_argv)
     resolved_host = (
         config.get_host(args.host)
         if args.host is not None
@@ -1339,6 +1380,17 @@ def main(argv: Optional[List[str]] = None) -> None:
         resolved_port = 0
     else:
         resolved_port = config.get_port("web", override=args.port)
+    url_hint = f"http://{resolved_host}:{resolved_port}/" if resolved_port else f"http://{resolved_host}/"
+    daemonized, _ = _maybe_daemonize(
+        "agc_legacy_web",
+        script=Path(__file__).resolve(),
+        argv=raw_argv,
+        cwd=AGC_DIR,
+        log_dir=AGC_DIR / "log",
+        url_hint=url_hint,
+    )
+    if daemonized:
+        return
     paths = resolve_scene_paths(
         workspace=args.workspace,
         runtime=args.runtime,

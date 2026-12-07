@@ -460,6 +460,49 @@ class ConfigAndEntrypointsTests(unittest.TestCase):
                 srv_rt.server_close()
                 svc_rt.close()
 
+    def test_web_daemon_flags_and_stdio_mcp_never_daemonize(self) -> None:
+        """验证 Web 入口接入 maybe_daemonize，且 stdio MCP 模式严禁转入后台。"""
+        for parsed in (
+            run_agc.parse_args(["--daemon"]),
+            agc_server.parse_args(["--background"]),
+            legacy_server.parse_args(["--foreground"]),
+            run_agc_mcp.parse_args(["--daemon"]),
+        ):
+            self.assertTrue(hasattr(parsed, "daemon") and hasattr(parsed, "foreground"))
+
+        # run_agc.main 在 daemonized=True 时立即返回 0，不继续拉起前台服务
+        with patch.object(run_agc, "_maybe_daemonize", return_value=(True, ["--port", "0"])) as mock_d, patch.object(
+            run_agc, "serve_main"
+        ) as mock_serve:
+            rc = run_agc.main(["--daemon", "--port", "0"])
+            self.assertEqual(rc, 0)
+            mock_d.assert_called_once()
+            mock_serve.assert_not_called()
+
+        # web/agc_server.main 在 daemonized=True 时立即返回 0
+        with patch.object(agc_server, "_maybe_daemonize", return_value=(True, [])) as mock_d, patch.object(
+            agc_server, "create_server"
+        ) as mock_create:
+            rc = agc_server.main(["--daemon"])
+            self.assertEqual(rc, 0)
+            mock_d.assert_called_once()
+            mock_create.assert_not_called()
+
+        # run_agc_mcp 在 --transport stdio 模式下绝不可调用 _maybe_daemonize
+        with patch.object(run_agc_mcp, "_maybe_daemonize") as mock_d, patch.object(
+            run_agc_mcp, "_run_stdio_loop", return_value=0
+        ) as mock_stdio, patch.multiple(config, WORKSPACE=str(self.ws_default), SCENE=self.scene_default):
+            rc = run_agc_mcp.main(["--transport", "stdio", "--mode", "embedded", "--daemon"])
+            self.assertEqual(rc, 0)
+            mock_d.assert_not_called()
+            mock_stdio.assert_called_once()
+
+        # run_agc_mcp 在 streamable-http 模式下允许转后台
+        with patch.object(run_agc_mcp, "_maybe_daemonize", return_value=(True, [])) as mock_d:
+            rc = run_agc_mcp.main(["--transport", "streamable-http", "--daemon"])
+            self.assertEqual(rc, 0)
+            mock_d.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

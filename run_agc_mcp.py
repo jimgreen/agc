@@ -184,6 +184,44 @@ def _resolve_default_base_url(cfg: dict[str, Any]) -> str:
     return f"http://{web_host}:{web_port}"
 
 
+def _maybe_daemonize(
+    service_name: str,
+    *,
+    script: Path,
+    argv: list[str],
+    cwd: Path,
+    log_dir: Path,
+    url_hint: str = "",
+) -> tuple[bool, list[str]]:
+    """优先调用上级公共 web_daemon.py，缺失时平滑回退到前台运行。"""
+    import importlib.util
+
+    for candidate in (ROOT.parent / "web_daemon.py", ROOT / "web_daemon.py"):
+        if candidate.is_file():
+            mod_key = "_codex_web_daemon"
+            mod = sys.modules.get(mod_key)
+            cached = getattr(mod, "__file__", None) if mod is not None else None
+            if mod is None or not cached or Path(cached).resolve() != candidate.resolve():
+                spec = importlib.util.spec_from_file_location(mod_key, candidate)
+                if spec is not None and spec.loader is not None:
+                    loaded = importlib.util.module_from_spec(spec)
+                    sys.modules[mod_key] = loaded
+                    spec.loader.exec_module(loaded)
+                    mod = loaded
+            fn = getattr(mod, "maybe_daemonize", None)
+            if callable(fn):
+                return fn(
+                    service_name,
+                    script=script,
+                    argv=argv,
+                    cwd=cwd,
+                    log_dir=log_dir,
+                    url_hint=url_hint,
+                )
+    cleaned = [tok for tok in argv if tok not in {"--daemon", "--background", "--foreground"}]
+    return False, cleaned
+
+
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     cfg = _load_startup_defaults()
 
@@ -211,6 +249,8 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--scada-db", default=cfg.get("scada_db"), help="embedded 模式实时库路径")
     parser.add_argument("--svg", default=cfg.get("svg_path"), help="embedded 模式接线图路径")
     parser.add_argument("--agc-db", default=cfg.get("agc_db"), help="embedded 模式 AGC 库路径")
+    parser.add_argument("--daemon", "--background", dest="daemon", action="store_true", help="仅 HTTP 传输模式有效：强制转入后台脱离终端运行")
+    parser.add_argument("--foreground", dest="foreground", action="store_true", help="强制留在前台运行（便于控制台调试）")
     args = parser.parse_args(argv)
     if args.workspace is None and cfg.get("workspace") is not None:
         args.workspace = str(cfg["workspace"])
@@ -222,7 +262,26 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    args = parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = parse_args(raw_argv)
+    # 仅 HTTP/SSE 网络传输模式允许转后台，stdio 模式严禁脱离控制台
+    if args.transport != "stdio":
+        resolved_host = config.get_host(args.host)
+        if args.port == 0 and not isinstance(args.port, bool):
+            resolved_port = 0
+        else:
+            resolved_port = config.get_port("mcp", override=args.port)
+        url_hint = f"http://{resolved_host}:{resolved_port}/mcp" if resolved_port else f"http://{resolved_host}/mcp"
+        daemonized, _ = _maybe_daemonize(
+            "agc_mcp",
+            script=Path(__file__).resolve(),
+            argv=raw_argv,
+            cwd=ROOT,
+            log_dir=ROOT / "log",
+            url_hint=url_hint,
+        )
+        if daemonized:
+            return 0
     cfg = _load_startup_defaults()
     effective_base_url = args.base_url or _resolve_default_base_url(cfg)
     paths = resolve_scene_paths(
